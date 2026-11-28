@@ -71,3 +71,40 @@ test('raising a budget resumes the tasks it stopped and reports how many', async
   assert.match(dialogs, /budgetSaved/);
   r.dispose();
 });
+
+test('buildState has every heading in order and lists next and done tasks', async () => {
+  const S = await import('../state');
+  const { root } = repo();
+  fs.mkdirSync(path.join(root, '.justcode'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.justcode', 'project.md'), '# Shop\nA shop for fish.\nRun tests with `npm test` and build with `npm run build`.\n');
+  fs.mkdirSync(path.join(root, 'src'));
+  const store = new Store(root);
+  const d = store.addTask({ title: 'Login page', mode: 'auto' }); store.updateTask(d.id, { status: 'done', doneAt: 5 });
+  store.addTask({ title: 'Cart page', mode: 'auto' });
+  const md = S.buildState(root, store.data);
+  const heads = ['# Project state', '## What this is', '## Commands', '## Key places', '## Current milestone', '## Done recently', '## Next', '## Known problems'];
+  let at = -1;
+  for (const h of heads) { const i = md.indexOf(h); assert.ok(i > at, h); at = i; }
+  assert.match(md, /A shop for fish/);
+  assert.match(md, /- test: npm test/);
+  assert.match(md, /## Done recently\n- Login page/);
+  assert.match(md, /## Next\n- Cart page/);
+  assert.match(md, /- src\//);
+});
+
+test('ensureState never overwrites an existing state.md', async () => {
+  const S = await import('../state');
+  const { root } = repo();
+  const store = new Store(root);
+  fs.mkdirSync(path.join(root, '.justcode'), { recursive: true });
+  fs.writeFileSync(S.stateFile(root), '# Project state\nmine');
+  assert.equal(S.ensureState(root, store.data), '# Project state\nmine');
+  fs.rmSync(S.stateFile(root));
+  assert.match(S.ensureState(root, store.data), /^# Project state/);
+  assert.ok(fs.existsSync(S.stateFile(root)));
+});
+
+test('stateCommands reads the commands and skips unknown', async () => {
+  const S = await import('../state');
+  assert.deepEqual(S.stateCommands('## Commands\n- test: npm test\n- build: (unknown)\n\n## Key places\n- test: no'), { test: 'npm test' });
+});
