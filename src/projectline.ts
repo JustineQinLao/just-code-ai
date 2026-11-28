@@ -20,7 +20,10 @@ export interface LineSession {
   kill(): void;
 }
 
-export interface Saved { sessionId: string; startedAt: number; lastTurnAt?: number; pastSessions?: string[] }
+export interface Saved { sessionId: string; startedAt: number; lastTurnAt?: number; pastSessions?: string[]; seen?: number }
+
+// A message, or one built when it is delivered: fresh = the session starts from the cheat sheet (no memory of it).
+export type Text = string | ((at: { fresh: boolean; sessionId: string }) => string);
 
 export interface LineDeps {
   make(sessionId: string, resume: boolean): Promise<LineSession>;
@@ -44,7 +47,7 @@ const same = (a: Owner, b: Owner) => a.kind === b.kind && (a.kind === 'plan' || 
 export class ProjectLine {
   private s?: LineSession;
   private cur?: Owner;
-  private wait: { owner: Owner; text: string }[] = [];
+  private wait: { owner: Owner; text: Text }[] = [];
   private starting = false;
   private ev = new EventEmitter();
   private lastContext = 0;
@@ -56,6 +59,7 @@ export class ProjectLine {
   on(ev: 'exit', fn: (o: Owner | undefined, error?: string) => void): this;
   on(ev: 'change', fn: () => void): this;
   on(ev: 'session', fn: (s: LineSession) => void): this;
+  on(ev: 'deliver', fn: (o: Owner, s: LineSession) => void): this;
   on(ev: string, fn: (...a: any[]) => void) { this.ev.on(ev, fn); return this; }
 
   get owner() { return this.cur; }
@@ -64,7 +68,7 @@ export class ProjectLine {
   get busy() { return !!this.cur || this.starting; }
 
   // Runs the message now when nothing else is being answered, else it waits in line (first come, first served).
-  send(owner: Owner, text: string) {
+  send(owner: Owner, text: Text) {
     if (this.busy) { this.wait.push({ owner, text }); this.ev.emit('change'); return; }
     void this.deliver(owner, text);
   }
@@ -80,12 +84,17 @@ export class ProjectLine {
   async interrupt() { await this.s?.interrupt(); }
   kill() { this.wait = []; this.cur = undefined; this.s?.kill(); this.s = undefined; }
 
-  private async deliver(owner: Owner, text: string) {
+  // Is this owner's message being answered or waiting?
+  has(owner: Owner) { return (!!this.cur && same(this.cur, owner)) || this.wait.some(w => same(w.owner, owner)); }
+
+  private async deliver(owner: Owner, text: Text) {
     this.cur = owner;
     this.ev.emit('change');
     try {
-      if (this.s?.open) {
-        if (!this.s.send(text)) throw new Error('The project session did not take the message.');
+      const sid = this.d.saved()?.sessionId;
+      if (this.s?.open && sid) {
+        this.ev.emit('deliver', owner, this.s);
+        if (!this.s.send(typeof text === 'string' ? text : text({ fresh: false, sessionId: sid }))) throw new Error('The project session did not take the message.');
         return;
       }
       this.starting = true;
@@ -104,7 +113,9 @@ export class ProjectLine {
       s.on('exit', (error?: string) => this.exited(s, error));
       this.ev.emit('session', s);
       this.starting = false;
-      await s.start(warm ? text : `${this.d.seed()}\n\n${text}`);
+      this.ev.emit('deliver', owner, s);
+      const body = typeof text === 'string' ? text : text({ fresh: !warm, sessionId: id });
+      await s.start(warm ? body : `${this.d.seed()}\n\n${body}`);
     } catch (e: any) {
       this.starting = false;
       const o = this.cur;

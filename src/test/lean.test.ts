@@ -239,3 +239,101 @@ test('the store keeps the project session', () => {
   s.setProject({ sessionId: 'p1', startedAt: 5 });
   assert.equal(new Store(root).data.project!.sessionId, 'p1');
 });
+
+// Real Sessions with the SDK stubbed out: start/send are recorded, turns are emitted by hand.
+function stubSessions() {
+  const started: { s: any; first?: string }[] = [], sent: { s: any; text: string }[] = [];
+  const P: any = Session.prototype, o = { start: P.start, send: P.send, setMode: P.setMode, interrupt: P.interrupt };
+  P.start = async function (first?: string) { started.push({ s: this, first }); this.state = 'running'; };
+  P.send = function (text: string) { sent.push({ s: this, text }); this.state = 'running'; return true; };
+  P.setMode = async function (m: string) { this.mode = m; };
+  P.interrupt = async function () { /* none */ };
+  const turn = (s: any, text = 'done', costUsd = 0) => { s.state = 'idle'; s.ev.emit('turn', { ok: true, text, costUsd, sessionId: s.o.sessionId }); };
+  return { started, sent, turn, restore: () => Object.assign(P, o) };
+}
+// Lets the runner's own awaits (git, files) finish.
+const settle = (n = 30) => new Promise(r => setTimeout(r, n * 8));
+const leanSettings = { checks: '', setup: '', taskModel: 'sonnet', terseReplies: false, chrome: false, freshAfterTokens: 0 };
+
+test('two folder tasks in a row use one session id', async () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    const a = store.addTask({ title: 'A', mode: 'auto', where: 'direct' });
+    const b = store.addTask({ title: 'B', mode: 'auto', where: 'direct' });
+    await r.run(a.id); await settle();
+    assert.equal(st.started.length, 1);
+    assert.match(st.started[0].first!, new RegExp(`\\[TASK ${a.id}\\]`));
+    st.turn(st.started[0].s); await settle();
+    await r.run(b.id); await settle();
+    assert.equal(st.started.length, 1, 'no second session');
+    assert.equal(st.sent.length, 1);
+    assert.equal(st.sent[0].s, st.started[0].s);
+    assert.match(st.sent[0].text, new RegExp(`^\\[TASK ${b.id}\\]`));
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('the shared session splits its running cost between tasks', async () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    const a = store.addTask({ title: 'A', mode: 'auto', where: 'direct' });
+    const b = store.addTask({ title: 'B', mode: 'auto', where: 'direct' });
+    await r.run(a.id); await settle();
+    st.turn(st.started[0].s, 'a', 0.4); await settle();
+    await r.run(b.id); await settle();
+    st.turn(st.started[0].s, 'b', 0.7); await settle();   // the SDK reports a running total for the whole session
+    assert.equal(Math.round(store.task(a.id)!.costUsd! * 100), 40);
+    assert.equal(Math.round(store.task(b.id)!.costUsd! * 100), 30);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('a live folder task continues in the project session after restart', async () => {
+  const { root } = repo();
+  const store = new Store(root);
+  store.setProject({ sessionId: 'p1', startedAt: 1, lastTurnAt: Date.now() });
+  const t = store.addTask({ title: 'A', mode: 'auto', where: 'direct', sessionId: 'p1', live: true });
+  store.updateTask(t.id, { status: 'doing' });
+  const st = stubSessions();
+  const r = runner(store, [], leanSettings);
+  try {
+    await r.startup();
+    await settle(60);
+    assert.equal(store.task(t.id)!.error, undefined);
+    assert.equal(st.started.length, 1);
+    assert.match(st.started[0].first!, new RegExp(`\\[TASK ${t.id}\\]\\n[\\s\\S]*Continue the task exactly where you stopped`));
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('a chat sent mid-task waits and its reply goes to the chat card', async () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    const a = store.addTask({ title: 'A', mode: 'auto', where: 'direct' });
+    const c = store.addTask({ title: 'Chat', mode: 'auto', chat: true, where: 'direct' });
+    await r.run(a.id); await settle();
+    await r.run(c.id, 'hello'); await settle();
+    assert.equal(st.sent.length, 0, 'the chat waits');
+    assert.match(r.live(c.id).phase ?? '', /Queued after "A"/);
+    st.turn(st.started[0].s, 'task reply'); await settle();
+    assert.equal(st.sent.length, 1);
+    assert.equal(st.sent[0].text, '[CHAT]\nhello');
+    st.turn(st.started[0].s, 'chat reply'); await settle();
+    assert.equal(store.task(c.id)!.reply, 'chat reply');
+    assert.equal(store.task(a.id)!.reply, 'task reply');
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('handing a folder task to Remote Control closes the shared session first', async () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    const a = store.addTask({ title: 'A', mode: 'auto', where: 'direct' });
+    await r.run(a.id); await settle();
+    st.turn(st.started[0].s); await settle();
+    const s = st.started[0].s;
+    await r.handoff(a.id);
+    assert.equal(s.open, false);
+    assert.equal(r.line.session, undefined);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});

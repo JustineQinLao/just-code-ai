@@ -85,7 +85,7 @@ export interface Review { state: 'running' | 'pass' | 'fail' | 'error'; unreview
 // queue: Run all's remaining tasks, so a reload continues it.
 // plannerCostUsd: planning chats' estimated cost, which counts toward the project budget.
 // project: the project session (chat, plans, folder tasks share it), so a reload resumes the same Claude.
-export interface Board { sprints: Sprint[]; tasks: Task[]; rules?: string[]; queue?: string[]; plannerCostUsd?: number; plannerCostSeen?: Record<string, number>; project?: { sessionId: string; startedAt: number; lastTurnAt?: number; pastSessions?: string[] } }
+export interface Board { sprints: Sprint[]; tasks: Task[]; rules?: string[]; queue?: string[]; plannerCostUsd?: number; plannerCostSeen?: Record<string, number>; project?: { sessionId: string; startedAt: number; lastTurnAt?: number; pastSessions?: string[]; seen?: number } }
 
 // The Agent SDK's total_cost_usd is a running total: for the whole query() so far (each turn of a streaming session
 // reports the total, not its own share) and, on resume, including the session's earlier spend. Adding results up

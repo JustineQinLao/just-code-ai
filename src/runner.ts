@@ -16,7 +16,9 @@ import * as Audit from './audit';
 import { SecretsFound, describeSecrets } from './secrets';
 import { loadPolicy, violations, toolArg } from './policy';
 import { trackIssues, openIssues, acceptedIssues, roundLimit } from './issues';
-import { transcript, CHAT_APPEND, TASK_APPEND, PROJECT_APPEND } from './claude';
+import { transcript, CHAT_APPEND, TASK_APPEND, PROJECT_APPEND, taskMessage, chatMessage } from './claude';
+import { ProjectLine, Owner, LineSession } from './projectline';
+import { ensureState } from './state';
 import { designCommands, parseFound } from './claude';
 import { carryOver, discoverAgents, reviewPrompt, runReview, sessionExists, sessionSize, taskPrompt, adb, userAllowRules, addUsage, Usage, PLANNER_APPEND, plannerFirst, parseProposals, RefineResult, artifactBrief, installedPlugin, webOptions } from './claude';
 import * as A from './artifacts';
@@ -52,6 +54,8 @@ export interface RunnerSettings {
   personalSetup: boolean;   // load the user's own Claude setup (plugins, skills, MCP, memory) in tasks: ~7k more tokens per request
   taskEffort: string; plannerModel: string; plannerEffort: string; subagents: boolean;
   freshAfterTokens: number;
+  rolloverTokens?: number;  // the project session starts fresh from .justcode/state.md past this much context
+  cacheMinutes?: number;    // how long Claude's prompt cache lives: 60 on a subscription, 5 with an API key
   checks: string;           // 'auto', '' (off) or commands, one per line
   setup: string;            // task folder setup: 'auto', '' (off) or a command
   maxCheckRounds: number;   // failing-check rounds sent back to Claude before it waits for you
@@ -106,6 +110,9 @@ export class Runner {
   disposed = false;
   leading = false;
   leaseTimer?: NodeJS.Timeout;
+  // The project session: chats, plans and folder tasks, one message at a time (see projectline.ts).
+  line: ProjectLine;
+  lineFrom = new Map<string, number>();   // task/chat id → where its steps start in the shared session's log
 
   // The JustCode plugin (skills, agents) every session loads, rewritten first if it is missing or from another version,
   // plus superpowers when it is installed and on (lean sessions do not load the user's plugins; personal ones do).
@@ -118,6 +125,7 @@ export class Runner {
 
   constructor(readonly store: Store, readonly d: RunnerDeps) {
     this.plugins();
+    this.line = this.makeLine();
     // Finished or archived work has no running session, however it got there (Done, archive, sync, merge).
     this.unsub = store.onChange(() => {
       for (const [id] of this.sessions) {
@@ -200,7 +208,10 @@ export class Runner {
       reviewing: r?.started, busy: this.busy.has(id), queued: this.store.queue.includes(id),
     };
   }
-  steps(id: string) { return this.sessions.get(id)?.steps; }
+  steps(id: string) {
+    const s = this.sessions.get(id), from = this.lineFrom.get(id);
+    return from !== undefined ? s?.steps.slice(from) : s?.steps;
+  }
   isOpen(id: string) { return !!this.sessions.get(id)?.open; }
   counts() {
     let running = 0, waiting = 0;
@@ -249,7 +260,7 @@ export class Runner {
 
   async run(id: string, prompt?: string) {
     const t = this.store.task(id);
-    if (!t || this.sessions.get(id)?.open || this.starting.has(id) || t.remote) return;
+    if (!t || this.sessions.get(id)?.open || this.starting.has(id) || t.remote || this.line.has(this.lineOwner(t))) return;
     this.requireLease();
     if (t.noWait) this.store.updateTask(id, { noWait: undefined });
     const block = this.policyBlock(t);
@@ -288,6 +299,8 @@ export class Runner {
           fs.mkdirSync(A.taskDir(this.root, id), { recursive: true });
           fs.writeFileSync(path.join(A.taskDir(this.root, id), 'dirty-before.txt'), before.join('\n'));
         }
+        if (Object.keys(patch).length) this.store.updateTask(id, patch);
+        if (this.onLine(t)) return await this.sendOnLine(this.store.task(id)!, prompt);
         return await this.start(t, bin, this.root, patch, prompt);
       }
       const prep = await this.prepare(t);
@@ -460,6 +473,90 @@ export class Runner {
     };
   }
 
+  // Folder tasks and chats run in the project session; branch tasks and setup runs keep their own.
+  onLine(t: Task) { return !!t.chat || (t.where === 'direct' && !t.init); }
+  lineOwner(t: Task): Owner { return t.chat ? { kind: 'chat', id: t.id } : { kind: 'task', id: t.id }; }
+
+  makeLine() {
+    const line = new ProjectLine({
+      make: async (id, resume) => new Session(await this.projectOptions(id, resume)),
+      exists: id => sessionExists(this.root, id),
+      seed: () => `# Project state (read this first; it is .justcode/state.md)\n${ensureState(this.root, this.store.data).replace(/^# Project state\n/, '')}`,
+      saved: () => this.store.data.project, save: p => this.store.setProject(p),
+      rolloverTokens: () => this.d.settings().rolloverTokens ?? 80_000,
+      ttlMs: () => (this.d.settings().cacheMinutes ?? 60) * 60_000, now: () => Date.now(),
+    });
+    line.on('change', () => this.changed());
+    line.on('session', s => {
+      const ss = s as unknown as Session;
+      ss.on('rate', info => this.d.limits.update(info));
+      ss.onRules(rules => { this.store.addRules(rules); this.d.notify('info', `Approved for every task in ${path.basename(this.root)}: ${rules.join(', ')}`); });
+      ss.on('ask', a => { if (a.kind === 'plan' && a.plan && line.owner?.kind === 'task') try { A.writePlan(this.root, line.owner.id, a.plan); } catch { /* the card still shows it */ } });
+    });
+    line.on('deliver', (o, s) => {
+      if (o.kind === 'plan') return;
+      const ss = s as unknown as Session, t = this.store.task(o.id);
+      this.sessions.set(o.id, ss);
+      this.lineFrom.set(o.id, ss.steps.length);
+      this.setPhase(o.id);
+      for (const w of line.queued) if (w.kind !== 'plan') this.setPhase(w.id, `Queued after "${t?.title ?? 'the current message'}"`);
+      if (t && !t.chat) { const m = this.modeFor(t); if (ss.mode !== m) void ss.setMode(m).catch(() => undefined); }
+    });
+    line.on('ask', (o, a) => {
+      if (o.kind === 'plan') return;
+      const t = this.store.task(o.id);
+      if (t) this.d.notify('warn', `"${t.title}" needs you: ${a.kind === 'question' ? 'Claude has a question' : `${a.tool} ${a.detail}`.slice(0, 120)}`, o.id, true);
+    });
+    line.on('turn', (o, turn) => {
+      const total = turn.costUsd ?? 0, sid = turn.sessionId ?? this.store.data.project?.sessionId;
+      const p = this.store.data.project, prev = p && p.sessionId === sid ? p.seen ?? 0 : 0;
+      const delta = total >= prev ? total - prev : total;
+      if (p && p.sessionId === sid) this.store.setProject({ ...p, seen: total });
+      if (o.kind === 'plan') return void (this as any).onPlannerTurn?.({ ...turn, costUsd: (this.store.data.plannerCostSeen?.[sid ?? ''] ?? 0) + delta });
+      const s = this.sessions.get(o.id), edited = s?.takeEdited() ?? [];
+      this.sessions.delete(o.id); this.lineFrom.delete(o.id);
+      const t = this.store.task(o.id);
+      if (!t) return this.pump();
+      if (sid && t.sessionId !== sid) this.store.updateTask(o.id, { sessionId: sid });
+      // The session's total covers every message it answered: this task is charged only what this turn added.
+      const own = { ...turn, sessionId: sid, costUsd: (t.costSeen?.[sid ?? ''] ?? 0) + delta };
+      void this.turnEnded(o.id, own, edited).catch(e => this.d.notify('error', e.message, o.id));
+    });
+    line.on('exit', (o, error) => {
+      if (o && o.kind !== 'plan') {
+        this.sessions.delete(o.id); this.lineFrom.delete(o.id);
+        if (error && this.store.task(o.id)) this.fail(o.id, new Error(error));
+      }
+      this.changed();
+      this.pump();
+    });
+    return line;
+  }
+
+  // A folder task or chat goes to the project session: its full brief the first time this session sees it (or when
+  // the session starts fresh from the cheat sheet), only the new message after that.
+  async sendOnLine(t: Task, prompt?: string) {
+    const id = t.id, owner = this.lineOwner(t);
+    const task = this.store.updateTask(id, { status: t.status === 'todo' ? 'doing' : t.status, error: undefined, live: true, startedAt: t.startedAt ?? Date.now() })!;
+    let first = '';
+    if (!t.chat) {
+      const title = (x: string) => this.store.task(x)?.title;
+      const sources = A.sprintSources(A.loadSources(this.root), t.sprintId ? this.store.data.sprints.find(x => x.id === t.sprintId) : undefined);
+      const brief = A.writeBrief(this.root, task, sources, title, this.d.cli);
+      const envNote = C.setupNote(this.root, this.root);
+      first = taskMessage(task, brief, [envNote, prompt].filter(Boolean).join('\n\n') || undefined);
+    }
+    if (this.line.busy) {
+      const cur = this.line.owner, curTitle = cur && cur.kind !== 'plan' ? this.store.task(cur.id)?.title : 'planning';
+      this.setPhase(id, `Queued after "${curTitle ?? 'the current message'}"`);
+    }
+    this.line.send(owner, ({ fresh, sessionId }) => {
+      if (t.chat) return chatMessage(prompt ?? 'Hi');
+      const seen = !fresh && this.store.task(id)?.sessionId === sessionId;
+      return seen ? `[TASK ${id}]\n${prompt ?? 'Continue the task.'}` : first;
+    });
+  }
+
   fail(id: string, e: unknown) {
     const msg = String((e as any)?.message ?? e).slice(0, 600);
     if (!this.store.task(id)) return;
@@ -509,7 +606,13 @@ export class Runner {
     this.store.setQueue(this.store.queue.filter(q => q !== id));
     const s = this.sessions.get(id);
     this.sessions.delete(id);
-    s?.kill();
+    const t = this.store.task(id);
+    if (t && this.onLine(t)) {
+      // The project session stays: only this task's message is stopped (or taken out of the line).
+      this.line.drop(this.lineOwner(t));
+      if (s && s === (this.line.session as unknown)) void this.line.interrupt();
+      this.lineFrom.delete(id);
+    } else s?.kill();
     if (this.store.task(id)?.live) this.store.updateTask(id, { live: undefined });
     this.changed();
   }
@@ -520,7 +623,7 @@ export class Runner {
 
   /* ---------- turn ends ---------- */
 
-  async turnEnded(id: string, turn: TurnEnd) {
+  async turnEnded(id: string, turn: TurnEnd, editedOnLine?: string[]) {
     const t = this.store.task(id);
     if (!t) return;
     const { delta, seen } = spent(t.costSeen, turn.sessionId ?? t.sessionId, turn.costUsd ?? 0);
@@ -581,7 +684,7 @@ export class Runner {
     if (t.sessionId) try { A.archiveTranscript(this.root, id, transcript(t.worktree ?? this.root, t.sessionId), t.sessionId); } catch { /* the archive is a convenience */ }
     // Files Claude edited outside the project folder and the task's folder (a sibling repo): git here never sees them.
     if (!t.init) {
-      const edited = this.sessions.get(id)?.takeEdited() ?? [];
+      const edited = editedOnLine ?? this.sessions.get(id)?.takeEdited() ?? [];
       const outside = await Out.outsideEdits(edited, [this.root, ...(t.worktree ? [t.worktree] : [])], t.outside).catch(() => t.outside ?? []);
       if (outside.length || t.outside?.length) this.store.updateTask(id, { outside: outside.length ? outside : undefined });
     }

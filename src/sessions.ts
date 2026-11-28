@@ -29,6 +29,8 @@ export const sessionMethods = {
   async handoff(this: Runner, id: string) {
     const t = this.store.task(id);
     if (!t?.sessionId) throw new Error('Run the task first: there is no session to continue yet.');
+    // A folder task's session is the project session: it closes for everyone (the next message resumes it).
+    if (this.onLine(t) && this.line.session) this.line.kill();
     const s = this.sessions.get(id);
     if (s?.open) {
       await new Promise<void>(res => { s.on('exit', () => res()); s.close(); setTimeout(res, 5000).unref?.(); });

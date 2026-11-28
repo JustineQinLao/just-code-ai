@@ -369,6 +369,12 @@
           "default": 14,
           "minimum": 0,
           "description": "Finished tasks' transcripts, screenshots, logs and attachments in .justcode/ are deleted this many days after the task finished (briefs, handoffs and reviews stay). 0 = never. Task copies and archived tasks are only removed from 🧹 Clean up."
+        },
+        "justCode.rolloverTokens": {
+          "type": "number",
+          "default": 80000,
+          "minimum": 20000,
+          "description": "The project session (chat, planning and folder tasks share it) starts fresh from .justcode/state.md once its context passes this many tokens, or after a pause longer than Claude's prompt cache lives."
         }
       }
     },
