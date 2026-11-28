@@ -70,11 +70,11 @@
             "branch"
           ],
           "enumDescriptions": [
-            "Backlog tasks run in the workspace; sprint tasks get their own branch.",
-            "New tasks run in the workspace (direct, reviewed).",
+            "Backlog tasks run in the project folder; sprint tasks get their own branch.",
+            "New tasks run in the project folder on the current branch, one at a time, in the shared project session (cheapest).",
             "New tasks get their own branch (reviewed, merged)."
           ],
-          "default": "auto",
+          "default": "direct",
           "description": "Where a new task runs by default."
         },
         "justCode.defaultMode": {

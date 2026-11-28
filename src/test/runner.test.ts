@@ -79,16 +79,16 @@ test('runner with a fake SDK: a branch task goes todo → doing → review → d
   r.dispose();
 });
 
-test('runner with a fake SDK: a direct task edits the checkout, is reviewed, and Finish commits only its files', async () => {
+test('runner with a fake SDK: a Run all folder task edits the checkout, is not reviewed per task, and finishes by committing only its files', async () => {
   const { root, sh } = repo();
   fs.writeFileSync(path.join(root, 'mine.txt'), 'my own edit\n'); // the user's uncommitted work stays out of the commit
   const seen: string[] = [];
   const { store, r } = runner(root, seen);
   const before = reviews;
   const t = store.addTask({ title: 'Add c', description: 'File: c.txt', mode: 'auto', where: 'direct' });
-  await r.run(t.id);
+  r.runAll([t.id]);
   await until('finish', () => store.task(t.id)?.status === 'done');
-  assert.ok(reviews > before, 'reviewed');
+  assert.equal(reviews, before, 'the feature end reviews, not each task');
   assert.deepEqual(store.task(t.id)!.directFiles, ['c.txt']);
   assert.match(sh('log', '--format=%s', '-n', '1'), /^Add c/);
   assert.equal(sh('show', '--name-only', '--format=', 'HEAD').trim(), 'c.txt');

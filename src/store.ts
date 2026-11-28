@@ -53,6 +53,7 @@ export interface Task {
   reply?: string;             // Claude's last message when its turn ended (shown when it asks something instead of changing files)
   remote?: boolean;           // continued in a terminal with Remote Control (phone / claude.ai); back on the board when it closes
   error?: string;             // the last run failed to start or ended on an error
+  fromQueue?: boolean;        // started by Run all: a folder task finishes (commits) by itself when its turn ends
   noWait?: boolean;           // Run all goes on without it (it waits for you to merge or fix it); cleared when it runs again
   costSeen?: Record<string, number>; // the last running total seen per Claude session id (see spent())
   costUsd?: number;           // estimated cost of the task's sessions and reviews so far (API pricing; plans are not billed per task)

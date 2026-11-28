@@ -538,6 +538,13 @@ export class Runner {
     return line;
   }
 
+  // Run all's folder task commits on the current branch when its turn ends (the policy's approval rules still apply).
+  async autoFinish(id: string) {
+    try { await this.merge(id, true, 'justcode'); }
+    catch (e: any) { this.store.updateTask(id, { warning: `Could not finish by itself: ${e.message}` }); this.d.notify('warn', `"${this.store.task(id)?.title}": ${e.message}`, id, true); }
+    finally { if (this.store.task(id)?.status === 'done') this.store.updateTask(id, { fromQueue: undefined }); this.pump(); }
+  }
+
   // A folder task or chat goes to the project session: its full brief the first time this session sees it (or when
   // the session starts fresh from the cheat sheet), only the new message after that.
   async sendOnLine(t: Task, prompt?: string) {
@@ -712,6 +719,9 @@ export class Runner {
     // An artifact task's page is published (again, after a change) once Claude has written it.
     if (cur?.output === 'artifact' && fs.existsSync(A.artifactFile(this.root, id))) { this.d.publish?.(id); return; }
     if (cur?.status !== 'review' || !(cur.branch || (cur.where === 'direct' && !cur.init)) || this.emptyAt.has(id) || cur.quick) return;
+    // A folder task: no checks or review per task (the feature's end runs them once). Run all finishes it by itself;
+    // one you started by hand waits for your Finish.
+    if (cur.where === 'direct' && !cur.init) { if (cur.fromQueue) await this.autoFinish(id); return; }
     if (await this.check(id) === 'fail') return;
     if (this.d.settings().review.auto) await this.review(id);
   }

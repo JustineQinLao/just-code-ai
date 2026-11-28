@@ -383,3 +383,41 @@ test('a permission request while planning is declined at once; a question is not
     assert.deepEqual(answered.map(a => [a.id, a.choice]), [['p1', 'deny']]);
   } finally { st.restore(); r.line.kill(); r.dispose(); }
 });
+
+test('a queued folder task commits by itself and starts no review or checks', async () => {
+  const { root, sh } = repo();
+  const store = new Store(root), r = runner(store, [], { ...leanSettings, review: { auto: true } }), st = stubSessions();
+  const calls: string[] = [];
+  r.review = async () => { calls.push('review'); }; r.check = async () => { calls.push('check'); return 'pass'; };
+  try {
+    const a = store.addTask({ title: 'Change a', mode: 'auto', where: 'direct' });
+    const head = sh('rev-parse', 'HEAD').toString().trim();
+    r.runAll([a.id]); await settle();
+    fs.writeFileSync(path.join(root, 'a.txt'), 'changed');
+    st.turn(st.started[0].s); await settle(60);
+    assert.deepEqual(calls, []);
+    assert.equal(store.task(a.id)!.status, 'done');
+    assert.notEqual(sh('rev-parse', 'HEAD').toString().trim(), head);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('a folder task run by hand waits for Finish', async () => {
+  const { root, sh } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  r.review = async () => {}; r.check = async () => 'pass';
+  try {
+    const a = store.addTask({ title: 'Change a', mode: 'auto', where: 'direct' });
+    const head = sh('rev-parse', 'HEAD').toString().trim();
+    await r.run(a.id); await settle();
+    fs.writeFileSync(path.join(root, 'a.txt'), 'changed');
+    st.turn(st.started[0].s); await settle(60);
+    assert.equal(store.task(a.id)!.status, 'review');
+    assert.equal(sh('rev-parse', 'HEAD').toString().trim(), head);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('defaultWhere defaults to direct', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
+  const conf = [pkg.contributes.configuration].flat().reduce((o: any, c: any) => ({ ...o, ...c.properties }), {});
+  assert.equal(conf['justCode.defaultWhere'].default, 'direct');
+});

@@ -161,6 +161,7 @@ export const queueMethods = {
         continue;
       }
       slots--;
+      this.store.updateTask(id, { fromQueue: true });
       this.run(id).catch(e => { this.d.notify('error', `${this.store.task(id)?.title ?? 'Task'}: ${e.message}`, id); });
     }
     if (changed) this.store.setQueue([...keep, ...q]);
