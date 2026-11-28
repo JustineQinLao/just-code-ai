@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { loadPolicy, violations, DEFAULT_POLICY, policyFile, pathMatches, setBudget } from '../policy';
+import { localHosts } from '../localhosts';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'jc-pol-'));
 
@@ -181,4 +182,26 @@ test('status: an Ask-Claude fix card follows ▶ App, not URLs guessed from the 
   assert.match(status.nextStep(t, c({ state: 'failed', error: 'network not found', links: [] })).text, /Still not running: network not found/);
   assert.match(status.nextStep(t, c({ state: 'building', busy: true })).text, /rebuilding/);
   assert.match(status.nextStep(t, c({ state: 'running', links: [{ role: 'frontend', url: 'https://viaje.test', up: true }] })).text, /https:\/\/viaje\.test/);
+});
+
+test('curl to a hosts-file domain and its subdomain is allowed', () => {
+  assert.equal(violations(DEFAULT_POLICY, 'Bash', { command: 'curl -sk https://agos.aquarush.com/x' }, '/p', ['aquarush.com']), undefined);
+  assert.equal(violations(DEFAULT_POLICY, 'Bash', { command: 'curl -sk https://aquarush.com' }, '/p', ['aquarush.com']), undefined);
+  assert.equal(violations(DEFAULT_POLICY, 'Bash', { command: 'curl http://shop.localhost:4200/api' }, '/p'), undefined);
+});
+
+test('curl to an outside domain is still denied', () => {
+  assert.match(violations(DEFAULT_POLICY, 'Bash', { command: 'curl -sk https://example.com' }, '/p', ['aquarush.com'])!, /denies Bash\(curl \*\)/);
+  assert.match(violations(DEFAULT_POLICY, 'Bash', { command: 'curl https://evilaquarush.com' }, '/p', ['aquarush.com'])!, /denies/);
+});
+
+test('localHosts reads app links and loopback lines', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-lh-'));
+  fs.mkdirSync(path.join(root, '.justcode'));
+  fs.writeFileSync(path.join(root, '.justcode', 'app.json'), JSON.stringify({ links: [{ url: 'https://api.shop.test' }, { url: 'http://localhost:80' }] }));
+  const hosts = path.join(root, 'hosts');
+  fs.writeFileSync(hosts, '# c\n127.0.0.1 shop.test www.shop.test\n10.0.0.1 far.test\n::1 six.test\n');
+  const l = localHosts(root, hosts);
+  for (const h of ['api.shop.test', 'shop.test', 'www.shop.test', 'six.test']) assert.ok(l.includes(h), h);
+  assert.ok(!l.includes('far.test'));
 });

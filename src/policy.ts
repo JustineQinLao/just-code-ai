@@ -1,3 +1,4 @@
+import { isLocalHost } from './localhosts';
 import * as fs from 'fs';
 import * as nodePath from 'path';
 
@@ -171,7 +172,7 @@ export const pathMatches = (pattern: string, rel: string) => glob(pattern.replac
 
 // Why the policy forbids this tool call, or undefined. Shell commands are split at && || ; | so a denied command
 // cannot hide behind another one.
-export function violations(p: Policy, tool: string, input: Record<string, unknown>, cwd: string): string | undefined {
+export function violations(p: Policy, tool: string, input: Record<string, unknown>, cwd: string, localNames: string[] = []): string | undefined {
   for (const rule of p.denyTools) {
     const r = parseRule(rule);
     if (!r || r.tool !== tool) continue;
@@ -179,8 +180,14 @@ export function violations(p: Policy, tool: string, input: Record<string, unknow
       const cmd = typeof input.command === 'string' ? input.command : '';
       const parts = cmd.split(/&&|\|\||;|\||\n|\$\(|`/).map(s => s.trim().replace(/^\(+/, '')).filter(Boolean);
       // A download tool that only talks to this machine (a dev server Claude started) is not a network call out.
-      const local = (part: string) => /^(curl|wget)\b/.test(part) && (part.match(/https?:\/\/[^\s'"]+|(?<![\w.-])(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\S*/g) ?? []).length > 0
-        && (part.match(/https?:\/\/[^\s'"/]+/g) ?? []).every(u => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(u));
+      // The project's own dev sites (app links, names /etc/hosts points at loopback) count as this machine too.
+      const local = (part: string) => {
+        if (!/^(curl|wget)\b/.test(part)) return false;
+        const urls = part.match(/https?:\/\/[^\s'"/]+/g) ?? [];
+        const bare = part.match(/(?<![\w.-])(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?/g) ?? [];
+        if (!urls.length && !bare.length) return false;
+        return urls.every(u => isLocalHost(u.replace(/^https?:\/\//, '').replace(/:\d+$/, '').replace(/^.*@/, ''), localNames));
+      };
       if (parts.some(part => matches(rule, 'Bash', { command: part }) && !local(part))) return `The project policy denies ${rule} (.justcode/policy.json, denyTools).`;
     } else if (matches(rule, tool, input)) return `The project policy denies ${rule} (.justcode/policy.json, denyTools).`;
   }
