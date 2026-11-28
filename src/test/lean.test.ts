@@ -51,3 +51,23 @@ test('one model setting drives tasks, planner and review', () => {
   const dialogs = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'dialogs.js'), 'utf8');
   assert.doesNotMatch(dialogs, /field\('(taskModel|plannerModel|reviewModel|reviewLightModel)'/);
 });
+
+test('raising a budget resumes the tasks it stopped and reports how many', async () => {
+  const { setBudget } = await import('../policy');
+  const { root } = repo();
+  const store = new Store(root);
+  const r = runner(store);
+  r.pump = () => {};
+  const why = 'Budget reached: $5.10 of $5 (task). Raise the task budget in ⚙ Settings → Policy, then press Resume.';
+  const a = store.addTask({ title: 'A', mode: 'auto', where: 'direct', costUsd: 5.1, error: why });
+  const b = store.addTask({ title: 'B', mode: 'auto', where: 'direct', costUsd: 5.1, error: why });
+  store.updateTask(b.id, { status: 'doing' });
+  setBudget(root, 'task', 20);
+  assert.equal(r.budgetRaised(), 2);
+  assert.equal(store.task(a.id)!.error, undefined);
+  assert.equal(store.task(b.id)!.error, undefined);
+  assert.ok(store.queue.includes(a.id));
+  const dialogs = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'dialogs.js'), 'utf8');
+  assert.match(dialogs, /budgetSaved/);
+  r.dispose();
+});

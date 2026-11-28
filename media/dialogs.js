@@ -372,6 +372,7 @@
         JC.h('li', {}, 'Needs your approval before merging when a path contains: ', list(p.requireHumanReviewFor)),
         JC.REMOTE ? JC.h('li', {}, `Budgets: task ${cost('task')}, sprint ${cost('sprint')}, project ${cost('project')}`)
           : JC.h('li', { class: 'budgets' }, 'Budgets in $ (0 = no limit): ', ...['task', 'sprint', 'project'].map(k => JC.h('label', {}, ` ${k} `,
+            JC.h('span', { class: 'muted small', 'data-budget-saved': k }),
             JC.h('input', { type: 'number', min: '0', step: '1', value: String(p.maxCostUsd[k]), style: 'width:5em', onchange: ev => { const v = Number(ev.target.value); if (ev.target.value !== '' && v >= 0) JC.post('setBudget', { key: k, usd: v }); } })))),
         JC.h('li', {}, 'Models: ', p.allowedModels.length ? p.allowedModels.join(', ') : 'any'),
         JC.h('li', {}, `Checks must pass to merge: ${p.requireChecksPass ? 'yes' : 'no'} · Secret scan before commits: ${p.secretScan ? 'on' : 'off'}`)),
@@ -540,3 +541,12 @@
 
   Object.assign(window.JC, { historyDialog, drawHistory, setHistory, setSessionLog, agentDetail, openAgent, agentTree, agentMap, toast, bridged, dialog, newSprint, openPlanner, planDialog, moreMenu, settings, setupDialog, pairingDialog, report, sourcesDialog, phoneSection, policySection, artifactsDialog, appDialog, cleanupDialog, designDialog, guide });
 })();
+
+// ⚙ Policy budgets: the input says it saved, and how many stopped tasks the new budget let go on.
+window.addEventListener('message', ({ data: m }) => {
+  if (m?.type !== 'budgetSaved') return;
+  const el = document.querySelector(`[data-budget-saved="${m.key}"]`);
+  if (!el) return;
+  el.textContent = `Saved ✓${m.resumed ? ` · resumed ${m.resumed} task(s)` : ''} `;
+  clearTimeout(el._t); el._t = setTimeout(() => { el.textContent = ''; }, 3000);
+});

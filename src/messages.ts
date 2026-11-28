@@ -432,11 +432,14 @@ export async function handle(m: any, remote = false) {
     }
     case 'setBudget': {
       const was = loadPolicy(r.root).policy.maxCostUsd[m.key as 'task'];
+      // Saving the same value again changes nothing (no audit line); the input still says it is saved.
+      if (was === Number(m.usd)) { emit({ type: 'budgetSaved', key: m.key, usd: Number(m.usd), resumed: 0 }); return; }
       setBudget(r.root, m.key, Number(m.usd));
       r.audit('policy.change', undefined, `maxCostUsd.${m.key}: ${was} → ${Number(m.usd)}`, who);
       // Every task the old budget stopped and the new one covers carries on (To do ones go back in the queue).
       const wasStopped = t && /^Budget reached/.test(t.error ?? '') && t.status !== 'todo';
-      r.budgetRaised();
+      const resumed = r.budgetRaised();
+      emit({ type: 'budgetSaved', key: m.key, usd: Number(m.usd), resumed });
       push();
       // "Raise and resume" on a started task the budget stopped: it continues under the new budget.
       if (wasStopped) await r.say(m.id, 'Continue the task.');
