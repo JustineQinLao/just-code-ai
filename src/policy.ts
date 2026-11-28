@@ -183,10 +183,10 @@ export function violations(p: Policy, tool: string, input: Record<string, unknow
       // The project's own dev sites (app links, names /etc/hosts points at loopback) count as this machine too.
       const local = (part: string) => {
         if (!/^(curl|wget)\b/.test(part)) return false;
-        const urls = part.match(/https?:\/\/[^\s'"/]+/g) ?? [];
+        const urls = (part.match(/https?:\/\/[^\s'"]+/g) ?? []).map(u => { try { return new URL(u).hostname; } catch { return '\u0000'; } });
         const bare = part.match(/(?<![\w.-])(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?/g) ?? [];
         if (!urls.length && !bare.length) return false;
-        return urls.every(u => isLocalHost(u.replace(/^https?:\/\//, '').replace(/:\d+$/, '').replace(/^.*@/, ''), localNames));
+        return urls.every(h => isLocalHost(h, localNames));
       };
       if (parts.some(part => matches(rule, 'Bash', { command: part }) && !local(part))) return `The project policy denies ${rule} (.justcode/policy.json, denyTools).`;
     } else if (matches(rule, tool, input)) return `The project policy denies ${rule} (.justcode/policy.json, denyTools).`;

@@ -92,6 +92,9 @@ export const effectiveMode = <M,>(mode: M, bypassAll?: boolean): M | 'bypassPerm
 
 export const LEASE_MS = 2 * 60_000;
 
+// The steps a session logged since its step count was `from` (its log keeps only the newest ones).
+export const since = (s: Session, from: number) => s.steps.slice(Math.max(0, s.steps.length - (s.stepTotal - from)));
+
 export class Runner {
   sessions = new Map<string, Session>();
   starting = new Set<string>();
@@ -115,6 +118,7 @@ export class Runner {
   lineFrom = new Map<string, number>();   // task/chat id → where its steps start in the shared session's log
   endPending = new Set<string>();   // features (sprint id, '' = no sprint) a Run all finished tasks of: their end step is due
   endRunning = new Set<string>();
+  endSince = new Map<string, number>();   // when the feature's Run all started finishing tasks
   endWaits: ((t: TurnEnd) => void)[] = [];   // feature-end messages waiting for their turn
   lastEndTurn?: TurnEnd;
 
@@ -216,7 +220,18 @@ export class Runner {
   }
   steps(id: string) {
     const s = this.sessions.get(id), from = this.lineFrom.get(id);
-    return from !== undefined ? s?.steps.slice(from) : s?.steps;
+    return from !== undefined && s ? since(s, from) : s?.steps;
+  }
+  // A folder task's or chat's own steps in the project session, kept when each of its turns ends.
+  taskSteps(id: string): Step[] {
+    try { return JSON.parse(fs.readFileSync(path.join(A.taskDir(this.root, id), 'steps.json'), 'utf8')); } catch { return []; }
+  }
+  keepSteps(id: string, steps: Step[]) {
+    if (!steps.length) return;
+    try {
+      fs.mkdirSync(A.taskDir(this.root, id), { recursive: true });
+      fs.writeFileSync(path.join(A.taskDir(this.root, id), 'steps.json'), JSON.stringify([...this.taskSteps(id), ...steps].slice(-800)));
+    } catch { /* the log is a convenience */ }
   }
   isOpen(id: string) { return !!this.sessions.get(id)?.open; }
   counts() {
@@ -266,6 +281,10 @@ export class Runner {
 
   async run(id: string, prompt?: string) {
     const t = this.store.task(id);
+    if (t && prompt && this.onLine(t) && this.line.has(this.lineOwner(t)) && !this.sessions.get(id)?.open) {
+      this.line.send(this.lineOwner(t), t.chat ? chatMessage(prompt) : `[TASK ${id}]\n${prompt}`);
+      return;
+    }
     if (!t || this.sessions.get(id)?.open || this.starting.has(id) || t.remote || this.line.has(this.lineOwner(t))) return;
     this.requireLease();
     if (t.noWait) this.store.updateTask(id, { noWait: undefined });
@@ -492,7 +511,7 @@ export class Runner {
       rolloverTokens: () => this.d.settings().rolloverTokens ?? 80_000,
       ttlMs: () => (this.d.settings().cacheMinutes ?? 60) * 60_000, now: () => Date.now(),
     });
-    line.on('change', () => this.changed());
+    line.on('change', () => { if (!this.disposed) this.changed(); });   // closing must not wake the board (it would make a new runner)
     line.on('session', s => {
       const ss = s as unknown as Session;
       ss.on('rate', info => this.d.limits.update(info));
@@ -501,15 +520,26 @@ export class Runner {
     });
     line.on('deliver', (o, s) => {
       if (o.kind === 'task' && o.id === 'feature-end') return;
-      if (o.kind === 'plan') { this.planFrom = (s as unknown as Session).steps.length - this.planSteps.length; this.plannerTurnAt = Date.now(); return; }
+      if (o.kind === 'plan') {
+        const ps = s as unknown as Session;
+        this.planFrom = ps.stepTotal; this.plannerTurnAt = Date.now();
+        if (ps.mode !== 'default') void ps.setMode('default').catch(() => undefined);   // the guard keeps it read-only too
+        return;
+      }
       const ss = s as unknown as Session, t = this.store.task(o.id);
       this.sessions.set(o.id, ss);
-      this.lineFrom.set(o.id, ss.steps.length);
+      this.lineFrom.set(o.id, ss.stepTotal);
       this.setPhase(o.id);
       for (const w of line.queued) if (w.kind !== 'plan') this.setPhase(w.id, `Queued after "${t?.title ?? 'the current message'}"`);
-      if (t && !t.chat) { const m = this.modeFor(t); if (ss.mode !== m) void ss.setMode(m).catch(() => undefined); }
+      // Each message runs in its own card's mode (a chat after a bypass task does not inherit bypass).
+      if (t) { const m = this.modeFor(t); if (ss.mode !== m) void ss.setMode(m).catch(() => undefined); }
     });
     line.on('ask', (o, a) => {
+      // The feature end runs unattended: nobody can answer it, so anything it asks is declined and it carries on.
+      if (o.kind === 'task' && o.id === 'feature-end') {
+        setImmediate(() => line.answer({ id: a.id, choice: 'deny', message: 'The feature end runs unattended: nobody can approve this. Do without it, and say in your reply what still needs the user.' }));
+        return;
+      }
       // Planning is read-only: anything it asks to run that is not a question is declined (the guard says why).
       if (o.kind === 'plan') {
         if (a.kind !== 'question') setImmediate(() => line.answer({ id: a.id, choice: 'deny', message: 'Read-only planning: use Read, Grep, Glob or read-only commands (ls, cat, grep, git log), and reply with the proposed task list.' }));
@@ -523,13 +553,16 @@ export class Runner {
       const p = this.store.data.project, prev = p && p.sessionId === sid ? p.seen ?? 0 : 0;
       const delta = total >= prev ? total - prev : total;
       if (p && p.sessionId === sid) this.store.setProject({ ...p, seen: total });
-      if (o.kind === 'plan') this.planSteps = (this.line.session as unknown as Session | undefined)?.steps.slice(Math.max(0, this.planFrom)) ?? this.planSteps;
+      if (o.kind === 'plan') { const ps = this.line.session as unknown as Session | undefined; if (ps) this.planSteps = [...this.planSteps, ...since(ps, this.planFrom)]; }
+      if (o.kind === 'plan' && !this.plannerOn) return;   // stopped meanwhile: its late reply is not shown
       if (o.kind === 'plan') return void this.onPlannerTurn({ ...turn, costUsd: (this.store.data.plannerCostSeen?.[sid ?? ''] ?? 0) + delta });
       if (o.id === 'feature-end') {
         this.store.addPlannerCost((this.store.data.plannerCostSeen?.[sid ?? ''] ?? 0) + delta, sid);
         return void this.endWaits.shift()?.(turn);
       }
       const s = this.sessions.get(o.id), edited = s?.takeEdited() ?? [];
+      const from = this.lineFrom.get(o.id);
+      if (s && from !== undefined) this.keepSteps(o.id, since(s, from));
       this.sessions.delete(o.id); this.lineFrom.delete(o.id);
       const t = this.store.task(o.id);
       if (!t) return this.pump();
@@ -539,9 +572,11 @@ export class Runner {
       void this.turnEnded(o.id, own, edited).catch(e => this.d.notify('error', e.message, o.id));
     });
     line.on('exit', (o, error) => {
+      if (this.disposed) return;   // the window is closing: live tasks keep `live` and continue in the next one
       if (o?.kind === 'task' && o.id === 'feature-end') this.endWaits.shift()?.({ ok: false, text: '', error });
       if (o && o.kind !== 'plan') {
-        this.sessions.delete(o.id); this.lineFrom.delete(o.id);
+        this.sessions.delete(o.id); this.lineFrom.delete(o.id); this.setPhase(o.id);
+        if (!error && this.store.task(o.id)?.live) this.store.updateTask(o.id, { live: undefined });
         if (error && this.store.task(o.id)) this.fail(o.id, new Error(error));
       }
       this.changed();
@@ -556,7 +591,12 @@ export class Runner {
     catch (e: any) { this.store.updateTask(id, { warning: `Could not finish by itself: ${e.message}` }); this.d.notify('warn', `"${this.store.task(id)?.title}": ${e.message}`, id, true); }
     finally {
       const t = this.store.task(id);
-      if (t?.status === 'done') { this.store.updateTask(id, { fromQueue: undefined }); this.endPending.add(t.sprintId ?? ''); }
+      if (t?.status === 'done') {
+        this.store.updateTask(id, { fromQueue: undefined });
+        const k = t.sprintId ?? '';
+        if (!this.endPending.has(k)) this.endSince.set(k, t.startedAt ?? Date.now());
+        this.endPending.add(k);
+      }
       this.pump();
       if (t?.status === 'done') void this.maybeEndFeature(t.sprintId);
     }
@@ -710,7 +750,7 @@ export class Runner {
       // This turn's work is committed: the task folder's code map catches up (in the background) for the next turn and the review.
       if (committed && this.d.settings().codeMap !== false) void CodeMap.refresh(t.worktree);
     }
-    if (t.sessionId) try { A.archiveTranscript(this.root, id, transcript(t.worktree ?? this.root, t.sessionId), t.sessionId); } catch { /* the archive is a convenience */ }
+    if (t.sessionId && !this.onLine(t)) try { A.archiveTranscript(this.root, id, transcript(t.worktree ?? this.root, t.sessionId), t.sessionId); } catch { /* the archive is a convenience */ }
     // Files Claude edited outside the project folder and the task's folder (a sibling repo): git here never sees them.
     if (!t.init) {
       const edited = editedOnLine ?? this.sessions.get(id)?.takeEdited() ?? [];
@@ -847,7 +887,7 @@ export class Runner {
     this.unsub.dispose();
     clearTimeout(this.sweepTimer);
     clearTimeout(this.pumpTimer);
-    this.line.kill();
+    try { this.line.close(); } catch { /* the rest still closes */ }
     for (const s of this.sessions.values()) s.kill();
     this.sessions.clear();
     for (const r of this.reviews.values()) r.ac.abort();

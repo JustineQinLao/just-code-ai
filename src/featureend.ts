@@ -17,12 +17,15 @@ export const featureEndMethods = {
   async maybeEndFeature(this: Runner, sprintId: string | undefined) {
     const key = sprintId ?? LOOSE;
     if (!this.endPending.has(key) || this.endRunning.has(key)) return;
-    const tasks = this.store.data.tasks.filter(t => !t.archived && !t.chat && !t.init && (t.sprintId ?? LOOSE) === key);
+    const since = key === LOOSE ? this.endSince.get(key) ?? 0 : 0;
+    const tasks = this.store.data.tasks.filter(t => !t.archived && !t.chat && !t.init && (t.sprintId ?? LOOSE) === key && (key !== LOOSE || (t.doneAt ?? Infinity) >= since));
     const open = key === LOOSE ? this.store.queue.some(id => !this.store.task(id)?.sprintId) || tasks.some(t => t.fromQueue && t.status !== 'done')
       : tasks.some(t => t.status !== 'done');
     if (open) return;
+    if (!tasks.some(t => t.status === 'done')) { this.endPending.delete(key); this.endSince.delete(key); return; }
     this.endRunning.add(key);
     this.endPending.delete(key);
+    this.endSince.delete(key);
     try { await this.endFeature(key, tasks.filter(t => t.status === 'done')); }
     catch (e: any) { this.d.notify('error', `Feature end: ${e.message}`); }
     finally { this.endRunning.delete(key); }
@@ -41,8 +44,8 @@ export const featureEndMethods = {
     this.setPhase(FEATURE_END, `Testing ${name}…`);
     let fails = await failing();
     if (fails.length) {
-      await this.askLine(`The feature "${name}" is built. Its ${fails.map(f => f.name).join(' and ')} failed:\n\n` +
-        fails.map(f => `$ ${f.cmd}\n${f.tail.slice(-3000)}`).join('\n\n') + '\n\nFix what makes them fail (only that), then end your turn.');
+      if (!(await this.askLine(`The feature "${name}" is built. Its ${fails.map(f => f.name).join(' and ')} failed:\n\n` +
+        fails.map(f => `$ ${f.cmd}\n${f.tail.slice(-3000)}`).join('\n\n') + '\n\nFix what makes them fail (only that), then end your turn.')).ok) return this.endStopped(key, name);
       fails = await failing();
     }
     if (fails.length) notes.push(`${fails.map(f => f.name).join(' and ')} still failing`);
@@ -51,22 +54,33 @@ export const featureEndMethods = {
       this.setPhase(FEATURE_END, `Reviewing ${name}…`);
       const ask = `Review the whole feature "${name}": \`git diff ${base}..HEAD\` plus uncommitted changes. Report only real breakage: failing tests, errors, crashes, ` +
         'broken flows, security holes. Not style or naming. End with a block ```review\npass``` or ```review\nfail\n- issue\n```.';
-      let review = verdict(await this.askLine(ask));
+      const first = await this.askLine(ask);
+      if (!first.ok && first.error && /closed/.test(first.error)) return this.endStopped(key, name);
+      let review = verdict(first);
       if (review === 'fail') {
-        await this.askLine('Fix the issues from your review (only those), then review again and end with the same ```review block.');
-        review = verdict(this.lastEndTurn);
+        const again = await this.askLine('Fix the issues from your review (only those), then review again and end with the same ```review block.');
+        if (!again.ok && again.error && /closed/.test(again.error)) return this.endStopped(key, name);
+        review = verdict(again);
       }
-      notes.push(review === 'fail' ? 'review found issues' : 'review pass');
+      notes.push(review === 'fail' ? 'review found issues' : review === 'error' ? 'review did not run' : 'review pass');
     }
     this.setPhase(FEATURE_END, `Updating the project state…`);
-    await this.askLine(`The feature "${name}" is done${notes.length ? ` (${notes.join(', ')})` : ''}. Update .justcode/state.md to describe the project now, in its headings. Then end your turn.`);
+    const upd = await this.askLine(`The feature "${name}" is done${notes.length ? ` (${notes.join(', ')})` : ''}. Update .justcode/state.md to describe the project now, in its headings. Then end your turn.`);
+    if (!upd.ok && upd.error && /closed/.test(upd.error)) return this.endStopped(key, name);
     // What the fixes changed (not what was already uncommitted before the feature end) is committed on its own.
     const changed = (await g.dirtyFiles(this.root).catch(() => [] as string[])).filter(f => !dirtyBefore.has(f) && !f.startsWith('.justcode/'));
     if (changed.length) await g.commitFiles(this.root, `chore: ${name} feature end fixes`, changed, this.secretScan()).catch(e => notes.push(`not committed: ${e.message}`));
     this.setPhase(FEATURE_END);
-    const ok = !notes.some(n => /failing|issues|not committed/.test(n));
+    const ok = !notes.some(n => /failing|issues|not committed|did not run/.test(n));
     if (sprint) this.store.updateSprint(key, { endState: ok ? 'pass' : 'fail', endNote: notes.join(', ') || undefined, endedAt: Date.now() });
     this.d.notify(ok ? 'info' : 'warn', `Feature "${name}" done${notes.length ? `: ${notes.join(', ')}` : ''}.`, undefined, true);
+  },
+
+  // The project session closed during the feature end: nothing more is sent; the feature says so.
+  endStopped(this: Runner, key: string, name: string) {
+    this.setPhase(FEATURE_END);
+    if (key && this.store.sprint(key)) this.store.updateSprint(key, { endState: 'fail', endNote: 'stopped: the project session closed', endedAt: Date.now() });
+    this.d.notify('warn', `Feature "${name}": its end step stopped because the project session closed.`, undefined, true);
   },
 
   // One message to the project session for the feature end; resolves with its turn.
@@ -78,4 +92,4 @@ export const featureEndMethods = {
   },
 };
 
-const verdict = (t?: TurnEnd) => /```review\s*\n?\s*fail/i.test(t?.text ?? '') ? 'fail' : 'pass';
+const verdict = (t?: TurnEnd) => !t?.ok ? 'error' : /```review\s*\n?\s*fail/i.test(t.text) ? 'fail' : 'pass';

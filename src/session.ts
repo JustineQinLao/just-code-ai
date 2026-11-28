@@ -328,7 +328,9 @@ export class Session {
     return 'subagent';
   }
 
+  stepTotal = 0;                   // steps ever logged (the log keeps only the last MAX_STEPS)
   private step(s: Step) {
+    this.stepTotal++;
     this.steps.push({ ...s, time: s.time ?? new Date().toISOString() });
     if (this.steps.length > MAX_STEPS) this.steps.splice(0, this.steps.length - MAX_STEPS);
   }

@@ -143,6 +143,9 @@ export const guardMethods = {
   lineGuard(this: Runner) {
     return (tool: string, input: Record<string, unknown>) => {
       const o = this.line?.owner;
+      const file = String(input.file_path ?? input.notebook_path ?? '');
+      if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool) && /[\\/]\.justcode[\\/](app|policy|board|sources|artifacts)\.json$/.test(file))
+        return 'JustCode keeps this file itself (it decides what is allowed and what runs): do not edit it.';
       const why = this.guard(o?.kind === 'task' ? o.id : undefined, this.root)(tool, input);
       if (why || o?.kind !== 'plan') return why;
       const cmd = typeof input.command === 'string' ? input.command : '';

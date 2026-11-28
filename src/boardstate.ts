@@ -80,6 +80,7 @@ export function post() {
 
 // A closed task's activity: Claude Code's saved transcript, or the task's own archive once that is gone.
 export function savedLog(r: Runner, t: Task) {
+  if (r.onLine(t)) return r.taskSteps(t.id);   // the project session's transcript holds every task: only this one's
   if (!t.sessionId) return [];
   const dir = r.sessionDir(t.sessionId, t);
   return dir ? sessionLog(dir, t.sessionId) : archivedLog(A.transcriptFile(r.root, t.id));

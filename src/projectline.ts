@@ -20,7 +20,7 @@ export interface LineSession {
   kill(): void;
 }
 
-export interface Saved { sessionId: string; startedAt: number; lastTurnAt?: number; pastSessions?: string[]; seen?: number }
+export interface Saved { sessionId: string; startedAt: number; lastTurnAt?: number; pastSessions?: string[]; seen?: number; context?: number }
 
 // A message, or one built when it is delivered: fresh = the session starts from the cheat sheet (no memory of it).
 export type Text = string | ((at: { fresh: boolean; sessionId: string }) => string);
@@ -51,6 +51,7 @@ export class ProjectLine {
   private starting = false;
   private ev = new EventEmitter();
   private lastContext = 0;
+  private closed = false;   // the project closed (window, dispose): nothing new starts
 
   constructor(private d: LineDeps) {}
 
@@ -69,6 +70,7 @@ export class ProjectLine {
 
   // Runs the message now when nothing else is being answered, else it waits in line (first come, first served).
   send(owner: Owner, text: Text) {
+    if (this.closed) { setImmediate(() => this.ev.emit('exit', owner, 'The project session is closed.')); return; }
     if (this.busy) { this.wait.push({ owner, text }); this.ev.emit('change'); return; }
     void this.deliver(owner, text);
   }
@@ -82,7 +84,24 @@ export class ProjectLine {
 
   answer(a: Answer) { return this.s?.answer(a) ?? false; }
   async interrupt() { await this.s?.interrupt(); }
-  kill() { this.wait = []; this.cur = undefined; this.s?.kill(); this.s = undefined; }
+  // Ends the project session. Whoever it was answering, and every message still waiting, is told (never dropped).
+  kill(why = 'The project session was closed.') {
+    const told = [...(this.cur ? [this.cur] : []), ...this.wait.map(w => w.owner)];
+    this.wait = []; this.cur = undefined;
+    const s = this.s; this.s = undefined; s?.kill();
+    for (const o of told) this.ev.emit('exit', o, why);
+    this.ev.emit('change');
+  }
+
+  // For good (the window closes): everyone waiting is told, and later messages are refused.
+  close() { this.kill('The project closed.'); this.closed = true; }
+
+  // The next message starts a new session (its id is retired): after a hand-off another process owns the old one.
+  retire() {
+    const p = this.d.saved();
+    if (p) this.d.save({ ...p, lastTurnAt: 0 });
+    const s = this.s; this.s = undefined; s?.kill();
+  }
 
   // Is this owner's message being answered or waiting?
   has(owner: Owner) { return (!!this.cur && same(this.cur, owner)) || this.wait.some(w => same(w.owner, owner)); }
@@ -92,6 +111,12 @@ export class ProjectLine {
     this.ev.emit('change');
     try {
       const sid = this.d.saved()?.sessionId;
+      // Grown too big (or idle past the cache lifetime): this message starts a fresh session from the cheat sheet.
+      if (this.s?.open && needsRollover(this.s.context, this.d.saved()?.lastTurnAt, this.d.now(), this.d.rolloverTokens(), this.d.ttlMs())) {
+        const old = this.s; this.s = undefined; old.kill();
+        const p = this.d.saved();
+        if (p) this.d.save({ ...p, lastTurnAt: 0 });
+      }
       if (this.s?.open && sid) {
         this.ev.emit('deliver', owner, this.s);
         if (!this.s.send(typeof text === 'string' ? text : text({ fresh: false, sessionId: sid }))) throw new Error('The project session did not take the message.');
@@ -99,7 +124,7 @@ export class ProjectLine {
       }
       this.starting = true;
       const prev = this.d.saved(), now = this.d.now();
-      const warm = !!prev && this.d.exists(prev.sessionId) && !needsRollover(this.lastContext, prev.lastTurnAt, now, this.d.rolloverTokens(), this.d.ttlMs());
+      const warm = !!prev && this.d.exists(prev.sessionId) && !needsRollover(Math.max(this.lastContext, prev.context ?? 0), prev.lastTurnAt, now, this.d.rolloverTokens(), this.d.ttlMs());
       const id = warm ? prev!.sessionId : randomUUID();
       if (!warm) {
         this.lastContext = 0;
@@ -129,7 +154,7 @@ export class ProjectLine {
     if (s !== this.s) return;
     this.lastContext = s.context;
     const p = this.d.saved();
-    if (p) this.d.save({ ...p, lastTurnAt: this.d.now() });
+    if (p) this.d.save({ ...p, lastTurnAt: this.d.now(), context: s.context });
     const o = this.cur;
     this.cur = undefined;
     if (o) this.ev.emit('turn', o, t);
