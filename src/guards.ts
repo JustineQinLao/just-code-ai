@@ -35,6 +35,9 @@ export function costWarning(t: Task, all: Task[]): string | undefined {
   if (t.costUsd > 2 * avg) return `This task cost $${t.costUsd.toFixed(2)}, over 2× this project's average ($${avg.toFixed(2)}).`;
 }
 
+// Flags that make a read-only command write or delete.
+const WRITES = />|\s-(delete|exec|execdir|ok|i)\b|\s--(output|in-place)\b|git branch\s+-[dDmMcC]\b/;
+
 export const guardMethods = {
   // The registry learns which artifacts a task is built on: its artifact sources and any links in its text.
   linkArtifacts(this: Runner, t: Task, sources: A.Source[]) {
@@ -150,7 +153,7 @@ export const guardMethods = {
       if (why || o?.kind !== 'plan') return why;
       const cmd = typeof input.command === 'string' ? input.command : '';
       const parts = cmd.split(/&&|\|\||;|\||\n|\$\(|`/).map(s => s.trim()).filter(Boolean);
-      const blocked = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool) || (tool === 'Bash' && (!parts.length || parts.some(p => !READ_ONLY_BASH.test(p) || />/.test(p))));
+      const blocked = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool) || (tool === 'Bash' && (!parts.length || parts.some(p => !READ_ONLY_BASH.test(p) || WRITES.test(p))));
       return blocked ? 'Planning is read-only: use Read, Grep, Glob or read-only commands, and reply with the tasks block.' : undefined;
     };
   },

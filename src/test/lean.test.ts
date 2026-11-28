@@ -724,3 +724,13 @@ test('F11: closing the project session during the feature end stops it; nothing 
     assert.match(store.sprint(sp.id)!.endNote ?? '', /closed/);
   } finally { st.restore(); r.dispose(); }
 });
+
+test('F12: planning refuses read-looking commands that write (find -delete, sed -i, git branch -D)', async () => {
+  const { root } = repo();
+  const r = runner(new Store(root), [], leanSettings);
+  (r.line as any).cur = { kind: 'plan' };
+  const g = r.lineGuard();
+  for (const c of ['find . -name x -delete', 'find . -exec rm {} ;', 'sed -n 1p -i a.txt', 'git branch -D main', 'git diff --output=x']) assert.match(g('Bash', { command: c }) ?? '', /read-only/, c);
+  assert.equal(g('Bash', { command: 'find src -name "*.ts"' }), undefined);
+  r.dispose();
+});
