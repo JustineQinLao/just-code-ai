@@ -103,10 +103,15 @@
           ],
           "description": "Permissions for new tasks."
         },
-        "justCode.taskModel": {
+        "justCode.model": {
           "type": "string",
+          "enum": [
+            "sonnet",
+            "opus",
+            "haiku"
+          ],
           "default": "sonnet",
-          "description": "Model for tasks (alias like opus, sonnet, haiku, or a full model id). Empty: your Claude default."
+          "description": "The Claude model for chat, planning, tasks and reviews. One model keeps the shared project session's memory."
         },
         "justCode.taskEffort": {
           "type": "string",
@@ -129,11 +134,6 @@
           "default": "low",
           "description": "How much Claude thinks while building a task. Thinking is billed as output; low is plenty for most tasks. Raise it for hard ones."
         },
-        "justCode.reviewModel": {
-          "type": "string",
-          "default": "sonnet",
-          "description": "Model for the AI reviewer."
-        },
         "justCode.reviewEffort": {
           "type": "string",
           "enum": [
@@ -155,20 +155,10 @@
           "default": "medium",
           "description": "How much the reviewer thinks. Small reviews (see review triage) always use low."
         },
-        "justCode.reviewLightModel": {
-          "type": "string",
-          "default": "sonnet",
-          "description": "Model for reviewing small changes that touch no sensitive code (auth, payments, migrations, config…), when review triage is on. Empty: always the reviewer model."
-        },
         "justCode.reviewTriage": {
           "type": "boolean",
           "default": true,
           "description": "Size each review to the change: documentation-only diffs pass without a reviewer, small changes outside sensitive code use the lighter model, everything else the full reviewer."
-        },
-        "justCode.plannerModel": {
-          "type": "string",
-          "default": "opus",
-          "description": "Model for Plan with Claude."
         },
         "justCode.plannerEffort": {
           "type": "string",

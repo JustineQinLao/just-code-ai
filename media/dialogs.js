@@ -201,11 +201,9 @@
         field('defaultMode', 'Permissions for new tasks', sel(s.defaultMode, JC.MODES.map(([k, l]) => [k, l])), 'Auto lets Claude approve what is safe; the card asks only when unsure.'),
         field('notifications', 'Notifications', sel(s.notifications || 'actionable', [['actionable', 'When a task needs me, is ready or failed'], ['errors', 'Only errors'], ['off', 'Off']]), 'The board and the JustCode output log always show everything.'),
         field('maxParallel', 'Tasks at once', sel(s.maxParallel, [1, 2, 3, 4, 5, 6].map(n => [n, n === 1 ? '1 · one after another' : String(n)]))),
-        field('taskModel', 'Model for tasks', models(s.taskModel)),
+        field('model', 'Claude model', models(s.taskModel), 'Chat, planning, tasks and reviews all use it, so the project session keeps its memory.'),
         field('taskEffort', 'Task thinking', effort(s.taskEffort)),
-        field('reviewModel', 'Reviewer model', models(s.review.model)),
         field('reviewEffort', 'Reviewer thinking', effort(s.review.effort)),
-        field('plannerModel', 'Planner model', models(s.plannerModel)),
         field('plannerEffort', 'Planner thinking', effort(s.plannerEffort)),
         field('allowSubagents', 'Subagents in tasks', sel(s.subagents, [[false, 'Off (saves the most tokens)'], [true, 'On (they run on Haiku)']])),
         field('maxReviews', 'Review rounds before it waits for you', sel(s.review.maxAttempts, [1, 2, 3, 4, 5].map(n => [n, String(n)]))),
@@ -219,13 +217,12 @@
         field('folderSetup', 'Task folder setup', sel(s.setup === '' ? 'off' : s.setup === 'auto' ? 'auto' : 'custom', [['auto', 'Auto: link node_modules, use .venv'], ['off', 'Off'], ['custom', 'My command (below)']])),
         field('setupCustom', 'My setup command', JC.h('input', { value: s.setup !== 'auto' ? s.setup : '', placeholder: 'pnpm install' })),
         field('reviewTriage', 'Review size', sel(s.review.triage, [[true, 'Fit to the change (saves tokens)'], [false, 'Always the full reviewer']]), 'Docs-only: no review. Small, non-sensitive: lighter model.'),
-        field('reviewLightModel', 'Model for small reviews', models(s.review.lightModel)),
         field('superpowers', 'superpowers plugin in sessions', sel(s.superpowers, [[true, 'On (when installed)'], [false, 'Off: saves tokens on every step']])),
         field('personalSetup', 'Your personal Claude setup in tasks', sel(s.personalSetup, [[false, 'Off: project setup only (saves ~7k tokens per step)'], [true, 'On: plugins, skills, MCP, memory']])),
         field('freshSessionTokens', 'Fresh session for fixes above (tokens of context)', JC.h('input', { type: 'number', min: 0, step: 10000, value: s.freshAfterTokens }), '0 = never. Fix rounds then start from the brief, handoff and review notes.')
     ];
     build();
-    const MAIN = ['defaultMode', 'maxParallel', 'taskModel', 'maxReviews', 'autoMerge', 'checks'];
+    const MAIN = ['defaultMode', 'maxParallel', 'model', 'maxReviews', 'autoMerge', 'checks'];
     dialog('Settings',
       JC.h('div', { class: 'grid' }, MAIN.map(k => els[k])),
       JC.h('details', { class: 'adv' }, JC.h('summary', {}, 'More settings'), JC.h('div', { class: 'grid' }, Object.keys(els).filter(k => !MAIN.includes(k)).map(k => els[k]))),
@@ -241,12 +238,12 @@
       JC.h('div', { class: 'row' }, JC.btn('Setup checklist', () => { JC.$('#dlg').close(); JC.setupDialog(); }, 'ghost'), JC.h('span', { class: 'grow' }), JC.btn('Save', () => {
         const lines = el => el.value.split('\n').map(x => x.trim()).filter(Boolean);
         JC.post('settings', { values: {
-          defaultMode: f.defaultMode.value, notifications: f.notifications.value, maxParallel: +f.maxParallel.value, taskModel: f.taskModel.value.trim(), reviewModel: f.reviewModel.value.trim(),
-          plannerModel: f.plannerModel.value.trim(), taskEffort: f.taskEffort.value, reviewEffort: f.reviewEffort.value, plannerEffort: f.plannerEffort.value, allowSubagents: f.allowSubagents.value === 'true', maxReviews: +f.maxReviews.value, autoReview: f.autoReview.value === 'true', autoMerge: f.autoMerge.value === 'true', mergeIfReviewCannotRun: f.mergeIfReviewCannotRun.value === 'true',
+          defaultMode: f.defaultMode.value, notifications: f.notifications.value, maxParallel: +f.maxParallel.value, model: f.model.value.trim(),
+          taskEffort: f.taskEffort.value, reviewEffort: f.reviewEffort.value, plannerEffort: f.plannerEffort.value, allowSubagents: f.allowSubagents.value === 'true', maxReviews: +f.maxReviews.value, autoReview: f.autoReview.value === 'true', autoMerge: f.autoMerge.value === 'true', mergeIfReviewCannotRun: f.mergeIfReviewCannotRun.value === 'true',
           idleMinutes: Math.max(1, +f.idleMinutes.value || 10), allowedTools: lines(f.allowedTools),
           checks: f.checks.value === 'auto' ? 'auto' : f.checks.value === 'off' ? '' : f.checksCustom.value.trim(),
           folderSetup: f.folderSetup.value === 'auto' ? 'auto' : f.folderSetup.value === 'off' ? '' : f.setupCustom.value.trim(),
-          reviewTriage: f.reviewTriage.value === 'true', reviewLightModel: f.reviewLightModel.value.trim(), personalSetup: f.personalSetup.value === 'true', superpowers: f.superpowers.value === 'true',
+          reviewTriage: f.reviewTriage.value === 'true', personalSetup: f.personalSetup.value === 'true', superpowers: f.superpowers.value === 'true',
           freshSessionTokens: Math.max(0, +f.freshSessionTokens.value || 0),
         } });
         JC.post('rules', { rules: lines(rules) });

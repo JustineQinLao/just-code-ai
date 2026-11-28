@@ -104,8 +104,8 @@ const MOBILE_TYPES = new Set(['dialogReply', 'ready', 'root', 'guideSeen', 'open
   'review', 'cancelReview', 'resolve', 'sendIssues', 'moreRound', 'sendChecks', 'copy', 'shots', 'planner', 'plannerAnswer', 'plannerSay', 'stopPlanner']);
 /** Settings a LAN client may change: plain model/effort/limit choices. Never paths, tool allowlists, bypass, servers, auto-merge or commands. */
 const MOBILE_SETTINGS: Record<string, 'string' | 'number' | 'boolean'> = {
-  notifications: 'string', taskModel: 'string', taskEffort: 'string', plannerModel: 'string', plannerEffort: 'string', reviewModel: 'string',
-  reviewEffort: 'string', reviewLightModel: 'string', reviewTriage: 'boolean', maxParallel: 'number', autoReview: 'boolean', maxReviews: 'number', idleMinutes: 'number',
+  notifications: 'string', model: 'string', taskEffort: 'string', plannerEffort: 'string',
+  reviewEffort: 'string', reviewTriage: 'boolean', maxParallel: 'number', autoReview: 'boolean', maxReviews: 'number', idleMinutes: 'number',
 };
 const MOBILE_MODES = new Set(['default', 'acceptEdits', 'plan', 'auto']); // never bypassPermissions
 /** Returns the message a LAN client may send (settings filtered to the safe keys), or undefined to drop it. */

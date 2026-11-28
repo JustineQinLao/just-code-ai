@@ -60,8 +60,8 @@ test('LAN client messages: allowlist and safe settings only', () => {
   assert.equal(mobileMessage(null), undefined); assert.equal(mobileMessage({}), undefined);
   assert.deepEqual(mobileMessage({ type: 'run', id: 'x' }), { type: 'run', id: 'x' });
   const v = mobileMessage({ type: 'settings', values: { claudePath: '/bin/sh', allowedTools: ['Bash'], defaultMode: 'bypassPermissions', bypassAll: true,
-    phoneServer: true, 'mobile.enabled': false, reviewCommands: ['x'], autoMerge: true, taskModel: 'opus', maxParallel: 'many', idleMinutes: 5, __proto__: { taskEffort: 'high' } } });
-  assert.deepEqual(v.values, { taskModel: 'opus', idleMinutes: 5 });
+    phoneServer: true, 'mobile.enabled': false, reviewCommands: ['x'], autoMerge: true, model: 'opus', maxParallel: 'many', idleMinutes: 5, __proto__: { taskEffort: 'high' } } });
+  assert.deepEqual(v.values, { model: 'opus', idleMinutes: 5 });
   assert.deepEqual(mobileMessage({ type: 'settings', values: 'x' }).values, {});
 });
 

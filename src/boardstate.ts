@@ -61,7 +61,7 @@ export function post() {
       return { ...l, file: policyFile(r.root), denials: Audit.read(r.root, { since: day.getTime(), event: 'policy.deny' }).slice(-50) }; })(),
     detectedChecks: C.detectChecks(r.root),
     app: App.view(r.root),
-    settings: { ...s, notifications: setting('notifications', 'actionable'), defaultMode: setting('defaultMode', 'auto'), defaultWhere: setting('defaultWhere', 'auto'), bypassAll: bypassAllOn(), plannerModel: setting('plannerModel', 'opus'), apiKey: !!st.apiKey },
+    settings: { ...s, notifications: setting('notifications', 'actionable'), defaultMode: setting('defaultMode', 'auto'), defaultWhere: setting('defaultWhere', 'auto'), bypassAll: bypassAllOn(), model: setting('model', setting('taskModel', 'sonnet')), apiKey: !!st.apiKey },
     planner: r.plannerLive(),
     designStatus: r.designStatus,   // Fix to match measuring: its live line, or undefined
     designCompare: fs.existsSync(path.join(r.root, '.justcode', 'design', 'audit', 'compare.html')),   // 🎨 Design → Open comparison

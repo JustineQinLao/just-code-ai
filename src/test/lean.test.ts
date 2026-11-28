@@ -42,3 +42,12 @@ test('the planner session is read-only with the planner effort', async () => {
     assert.equal(o.effort, 'low');
   } finally { cap.restore(); r.planner?.kill(); r.dispose(); }
 });
+
+test('one model setting drives tasks, planner and review', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
+  const conf = [pkg.contributes.configuration].flat().reduce((o: any, c: any) => ({ ...o, ...c.properties }), {});
+  assert.equal(conf['justCode.model']?.default, 'sonnet');
+  for (const k of ['taskModel', 'plannerModel', 'reviewModel', 'reviewLightModel']) assert.equal(conf[`justCode.${k}`], undefined, k);
+  const dialogs = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'dialogs.js'), 'utf8');
+  assert.doesNotMatch(dialogs, /field\('(taskModel|plannerModel|reviewModel|reviewLightModel)'/);
+});
