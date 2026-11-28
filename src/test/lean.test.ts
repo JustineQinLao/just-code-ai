@@ -421,3 +421,63 @@ test('defaultWhere defaults to direct', () => {
   const conf = [pkg.contributes.configuration].flat().reduce((o: any, c: any) => ({ ...o, ...c.properties }), {});
   assert.equal(conf['justCode.defaultWhere'].default, 'direct');
 });
+
+// The feature end: tests once (no Claude when they pass), one review, then .justcode/state.md is updated.
+const endSetup = async (testCmd: string, review = false) => {
+  const { root, sh } = repo();
+  const S = await import('../state');
+  fs.mkdirSync(path.join(root, '.justcode'), { recursive: true });
+  fs.writeFileSync(S.stateFile(root), `# Project state\n\n## Commands\n- test: ${testCmd}\n- build: (unknown)\n`);
+  const store = new Store(root), r = runner(store, [], { ...leanSettings, review: { auto: review }, checkTimeoutMinutes: 1 }), st = stubSessions();
+  const sp = store.addSprint('Cart');
+  const t = store.addTask({ title: 'Cart page', mode: 'auto', where: 'direct', sprintId: sp.id, startHead: sh('rev-parse', 'HEAD').toString().trim() });
+  store.updateTask(t.id, { status: 'done', doneAt: Date.now() });
+  r.endPending.add(sp.id);
+  return { root, store, r, st, sp };
+};
+const lineTexts = (st: any) => [...st.started.map((x: any) => x.first ?? ''), ...st.sent.map((x: any) => x.text)];
+
+test('end step: passing tests send no fix message, then state.md is updated once', async () => {
+  const { store, r, st, sp } = await endSetup('node -e "process.exit(0)"');
+  try {
+    const done = r.maybeEndFeature(sp.id);
+    await settle(40);
+    assert.equal(lineTexts(st).length, 1);
+    assert.match(lineTexts(st)[0], /\[TASK feature-end\][\s\S]*state\.md/);
+    assert.doesNotMatch(lineTexts(st)[0], /failed/);
+    st.turn(st.started[0].s, 'updated'); await done;
+    assert.equal(store.sprint(sp.id)!.endState, 'pass');
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('end step: a failing test gets exactly one fix message', async () => {
+  const { store, r, st, sp } = await endSetup('node -e "process.exit(1)"');
+  try {
+    const done = r.maybeEndFeature(sp.id);
+    for (let i = 0; i < 3; i++) {
+      await settle(40);
+      const s = st.started[0]?.s;
+      if (s && s.state === 'running') st.turn(s, 'tried');
+    }
+    await done;
+    const fixes = lineTexts(st).filter(x => /failed/.test(x));
+    assert.equal(fixes.length, 1);
+    assert.equal(store.sprint(sp.id)!.endState, 'fail');
+    assert.match(store.sprint(sp.id)!.endNote ?? '', /test/);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('end step runs once when the last open task is archived', async () => {
+  const { store, r, st, sp } = await endSetup('node -e "process.exit(0)"');
+  try {
+    const open = store.addTask({ title: 'Later', mode: 'auto', where: 'direct', sprintId: sp.id });
+    await r.maybeEndFeature(sp.id);
+    assert.equal(lineTexts(st).length, 0, 'not while a task is open');
+    store.updateTask(open.id, { archived: true });
+    const a = r.maybeEndFeature(sp.id), b = r.maybeEndFeature(sp.id);
+    await settle(40);
+    assert.equal(lineTexts(st).length, 1);
+    st.turn(st.started[0].s); await Promise.all([a, b]);
+    assert.equal(lineTexts(st).length, 1);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});

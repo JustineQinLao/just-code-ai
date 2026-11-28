@@ -113,6 +113,10 @@ export class Runner {
   // The project session: chats, plans and folder tasks, one message at a time (see projectline.ts).
   line: ProjectLine;
   lineFrom = new Map<string, number>();   // task/chat id → where its steps start in the shared session's log
+  endPending = new Set<string>();   // features (sprint id, '' = no sprint) a Run all finished tasks of: their end step is due
+  endRunning = new Set<string>();
+  endWaits: ((t: TurnEnd) => void)[] = [];   // feature-end messages waiting for their turn
+  lastEndTurn?: TurnEnd;
 
   // The JustCode plugin (skills, agents) every session loads, rewritten first if it is missing or from another version,
   // plus superpowers when it is installed and on (lean sessions do not load the user's plugins; personal ones do).
@@ -133,6 +137,8 @@ export class Runner {
         if (!t || t.status === 'done' || t.archived) this.stop(id);
       }
       this.sweepSoon();
+      // A feature whose last open task was archived or deleted ends now.
+      for (const k of this.endPending) void this.maybeEndFeature(k || undefined);
       // A slot may have opened (merged, done, archived, deleted, discarded), however it happened: Run all continues.
       // Before, the queue only moved when the merged task's Claude process exited, so a task whose process had
       // already closed (idle during a long review) left the queue stuck.
@@ -494,6 +500,7 @@ export class Runner {
       ss.on('ask', a => { if (a.kind === 'plan' && a.plan && line.owner?.kind === 'task') try { A.writePlan(this.root, line.owner.id, a.plan); } catch { /* the card still shows it */ } });
     });
     line.on('deliver', (o, s) => {
+      if (o.kind === 'task' && o.id === 'feature-end') return;
       if (o.kind === 'plan') { this.planFrom = (s as unknown as Session).steps.length - this.planSteps.length; this.plannerTurnAt = Date.now(); return; }
       const ss = s as unknown as Session, t = this.store.task(o.id);
       this.sessions.set(o.id, ss);
@@ -518,6 +525,10 @@ export class Runner {
       if (p && p.sessionId === sid) this.store.setProject({ ...p, seen: total });
       if (o.kind === 'plan') this.planSteps = (this.line.session as unknown as Session | undefined)?.steps.slice(Math.max(0, this.planFrom)) ?? this.planSteps;
       if (o.kind === 'plan') return void this.onPlannerTurn({ ...turn, costUsd: (this.store.data.plannerCostSeen?.[sid ?? ''] ?? 0) + delta });
+      if (o.id === 'feature-end') {
+        this.store.addPlannerCost((this.store.data.plannerCostSeen?.[sid ?? ''] ?? 0) + delta, sid);
+        return void this.endWaits.shift()?.(turn);
+      }
       const s = this.sessions.get(o.id), edited = s?.takeEdited() ?? [];
       this.sessions.delete(o.id); this.lineFrom.delete(o.id);
       const t = this.store.task(o.id);
@@ -528,6 +539,7 @@ export class Runner {
       void this.turnEnded(o.id, own, edited).catch(e => this.d.notify('error', e.message, o.id));
     });
     line.on('exit', (o, error) => {
+      if (o?.kind === 'task' && o.id === 'feature-end') this.endWaits.shift()?.({ ok: false, text: '', error });
       if (o && o.kind !== 'plan') {
         this.sessions.delete(o.id); this.lineFrom.delete(o.id);
         if (error && this.store.task(o.id)) this.fail(o.id, new Error(error));
@@ -542,7 +554,12 @@ export class Runner {
   async autoFinish(id: string) {
     try { await this.merge(id, true, 'justcode'); }
     catch (e: any) { this.store.updateTask(id, { warning: `Could not finish by itself: ${e.message}` }); this.d.notify('warn', `"${this.store.task(id)?.title}": ${e.message}`, id, true); }
-    finally { if (this.store.task(id)?.status === 'done') this.store.updateTask(id, { fromQueue: undefined }); this.pump(); }
+    finally {
+      const t = this.store.task(id);
+      if (t?.status === 'done') { this.store.updateTask(id, { fromQueue: undefined }); this.endPending.add(t.sprintId ?? ''); }
+      this.pump();
+      if (t?.status === 'done') void this.maybeEndFeature(t.sprintId);
+    }
   }
 
   // A folder task or chat goes to the project session: its full brief the first time this session sees it (or when
@@ -845,9 +862,10 @@ import { mergeMethods } from './merge';
 import { plannerMethods } from './planner';
 import { sessionMethods } from './sessions';
 import { guardMethods } from './guards';
+import { featureEndMethods } from './featureend';
 
 // The Runner's methods live in one file per concern (queue, checks, review, merge, planner, guards).
-type Methods = typeof queueMethods & typeof checkMethods & typeof reviewMethods & typeof mergeMethods & typeof plannerMethods & typeof sessionMethods & typeof guardMethods;
+type Methods = typeof queueMethods & typeof checkMethods & typeof reviewMethods & typeof mergeMethods & typeof plannerMethods & typeof sessionMethods & typeof guardMethods & typeof featureEndMethods;
 // eslint-disable-next-line @typescript-eslint/no-empty-interface
 export interface Runner extends Methods {}
-Object.assign(Runner.prototype, queueMethods, checkMethods, reviewMethods, mergeMethods, plannerMethods, sessionMethods, guardMethods);
+Object.assign(Runner.prototype, queueMethods, checkMethods, reviewMethods, mergeMethods, plannerMethods, sessionMethods, guardMethods, featureEndMethods);
