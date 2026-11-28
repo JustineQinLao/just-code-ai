@@ -20,7 +20,7 @@ export const repo = () => {
 };
 export const runner = (store: Store, notes: string[] = [], settings: Record<string, unknown> = {}): any => new Runner(store, {
   bin: () => 'claude', env: () => ({ PATH: process.env.PATH! }),
-  settings: () => ({ maxParallel: 1, worktreeCopy: [], codeMap: false, review: { auto: false }, ...settings }) as any,
+  settings: () => ({ maxParallel: 1, worktreeCopy: [], allowedTools: [], idleMinutes: 10, codeMap: false, review: { auto: false }, ...settings }) as any,
   limits: new Limits(), notify: (_l: string, text: string) => { notes.push(text); }, choose: async () => 'x', cli: '' });
 
 // Records every Session the code under test starts (its options and first message) instead of running Claude.
@@ -107,4 +107,33 @@ test('ensureState never overwrites an existing state.md', async () => {
 test('stateCommands reads the commands and skips unknown', async () => {
   const S = await import('../state');
   assert.deepEqual(S.stateCommands('## Commands\n- test: npm test\n- build: (unknown)\n\n## Key places\n- test: no'), { test: 'npm test' });
+});
+
+test('project messages carry their kind; the plan message carries the planner rules', async () => {
+  const C = await import('../claude');
+  const t: any = { id: 'ab12', title: 'Cart', description: 'Goal: cart', where: 'direct', mode: 'auto', status: 'todo', created: 1 };
+  assert.match(C.taskMessage(t, 'BRIEF', 'NOTES'), /^\[TASK ab12\]\n[\s\S]*BRIEF[\s\S]*NOTES$/);
+  assert.equal(C.chatMessage('hi'), '[CHAT]\nhi');
+  const p = C.planMessage('FIRST');
+  assert.match(p, /^\[PLAN\]\n/);
+  assert.ok(p.includes(C.PLANNER_APPEND) && p.endsWith('FIRST'));
+  assert.match(C.PROJECT_APPEND, /\[TASK <id>\]/);
+  assert.match(C.PROJECT_APPEND, /\[CHAT\]/);
+  assert.match(C.PROJECT_APPEND, /\[PLAN\]/);
+});
+
+test('project options are identical for every task, chat and plan', async () => {
+  const { root } = repo();
+  const store = new Store(root);
+  const r = runner(store);
+  const pick = (o: any) => JSON.stringify({ append: o.append, allowed: o.allowed, addDirs: o.addDirs, mcpServers: o.mcpServers, model: o.model, cwd: o.cwd, mode: o.mode });
+  const a = pick(await r.projectOptions('s', false));
+  store.addTask({ title: 'UI page', mode: 'auto', where: 'direct', allow: ['Bash(make:*)'], images: [path.join(root, 'x.png')] });
+  store.addTask({ title: 'Chat', mode: 'auto', chat: true });
+  const b = pick(await r.projectOptions('s', true));
+  assert.equal(a, b);
+  const o = await r.projectOptions('s', false);
+  assert.deepEqual(o.addDirs, [path.join(root, '.justcode')]);
+  assert.equal(o.cwd, root);
+  r.dispose();
 });

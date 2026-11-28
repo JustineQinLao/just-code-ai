@@ -10,13 +10,13 @@ import * as CodeMap from './codemap';
 import * as Terse from './terse';
 import * as App from './app';
 import { setupSkillBody, designFromCodeBody, fixDesignSteps } from './skill';
-import { Session, Answer, Ask, AgentNode, TurnEnd, RunState } from './session';
+import { Session, SessionOptions, Answer, Ask, AgentNode, TurnEnd, RunState } from './session';
 import * as R from './registry';
 import * as Audit from './audit';
 import { SecretsFound, describeSecrets } from './secrets';
 import { loadPolicy, violations, toolArg } from './policy';
 import { trackIssues, openIssues, acceptedIssues, roundLimit } from './issues';
-import { transcript, CHAT_APPEND, TASK_APPEND } from './claude';
+import { transcript, CHAT_APPEND, TASK_APPEND, PROJECT_APPEND } from './claude';
 import { designCommands, parseFound } from './claude';
 import { carryOver, discoverAgents, reviewPrompt, runReview, sessionExists, sessionSize, taskPrompt, adb, userAllowRules, addUsage, Usage, PLANNER_APPEND, plannerFirst, parseProposals, RefineResult, artifactBrief, installedPlugin, webOptions } from './claude';
 import * as A from './artifacts';
@@ -435,6 +435,29 @@ export class Runner {
       this.pump();
     });
     try { await s.start(notes && !task.chat ? `${first}\n\n${notes}` : first); } catch (e) { this.sessions.delete(id); s.kill(); throw e; }
+  }
+
+  // The project session's options: nothing in them depends on a task, chat or plan, so every message to the session
+  // reuses the cached prompt. What a message is (task brief, files, screenshots) goes in the message itself.
+  async projectOptions(sessionId: string, resume: boolean): Promise<SessionOptions> {
+    const set = this.d.settings();
+    const map = await CodeMap.forSession(this.root, this.root, set.codeMap !== false);
+    const terse = set.terseReplies !== false ? Terse.rules() : undefined;
+    const web = webOptions(A.isUiProject(this.root), path.join(this.root, '.justcode', 'shots'), this.d.cli ? designCommands(this.d.cli) : []);
+    const personal = set.personalSetup ? [] : userAllowRules();
+    const jc = path.join(this.root, '.justcode');
+    return {
+      bin: this.d.bin() ?? 'claude', cwd: this.root, sessionId, resume, mode: this.modeFor({ mode: this.defaultMode } as Task),
+      model: set.taskModel || undefined, effort: set.taskEffort || undefined, subagents: set.subagents, personal: set.personalSetup, chrome: set.chrome,
+      append: [PROJECT_APPEND, map.rule, terse].filter((x): x is string => !!x).join('\n\n'),
+      ...(terse ? { remind: Terse.REMIND } : {}),
+      plugins: this.plugins(), addDirs: [jc], mcpServers: web.mcpServers,
+      allowed: [...new Set([...web.allowed, ...map.allowed, ...set.allowedTools, ...personal, ...this.store.rules, `Edit(${jc}/**)`, `Write(${jc}/**)`])],
+      rules: () => [...set.allowedTools, ...this.store.rules],
+      env: this.d.env(), idleMs: Math.max(1, set.idleMinutes) * 60_000, label: path.basename(this.root),
+      audit: (event, detail, actor) => this.audit(event, undefined, detail, actor),
+      guard: this.lineGuard(),
+    };
   }
 
   fail(id: string, e: unknown) {

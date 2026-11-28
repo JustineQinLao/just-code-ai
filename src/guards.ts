@@ -127,6 +127,9 @@ export const guardMethods = {
     };
   },
 
+  // The project session's guard: the project policy, as for any session.
+  lineGuard(this: Runner) { return this.guard(undefined, this.root); },
+
   audit(this: Runner, event: Audit.AuditEvent, taskId?: string, detail?: string, actor: Audit.Actor = 'justcode') {
     Audit.log(this.root, { actor, event, taskId, sprintId: taskId ? this.store.task(taskId)?.sprintId : undefined, detail });
   },

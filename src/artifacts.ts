@@ -88,6 +88,17 @@ const UI_WORDS = /\b(ui|ux|frontend|front-end|css|html|page|screen|layout|landin
 // A design screen file a task must match: a design reference (.justcode/design/ref, 🎨 Fix to match; screens/ in older
 // copies) or a canvas's project/ files.
 export const DESIGN_FILE = /\.justcode[\\/](?:sources[\\/][^\s,]+[\\/](?:screens[\\/][^\s,]+\.(?:png|html|css|json)|project[\\/][^\s,]+\.dc\.html)|design[\\/]ref[\\/][^\s,]+\.(?:png|html|css|json))/;
+// Does the project have UI code (tracked web/app screen files)? Decided once per project, so the project session's
+// tools (Playwright) never change between messages. Cached per root.
+const uiProjects = new Map<string, boolean>();
+export function isUiProject(root: string) {
+  const hit = uiProjects.get(root);
+  if (hit !== undefined) return hit;
+  let ui = false;
+  try { ui = /\.(html?|css|scss|tsx|jsx|vue|svelte|component\.ts|dart|kt|swift)$/m.test(require('child_process').execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })); } catch { /* not a repo */ }
+  uiProjects.set(root, ui);
+  return ui;
+}
 export const isUiTask = (t: Task) => t.output === 'artifact' || t.init === 'fixdesign' || !!t.designFix || UI_WORDS.test(`${t.title}\n${t.description ?? ''}`) || DESIGN_FILE.test(t.description ?? '');
 const designSection = (root: string, t: Task) => isUiTask(t) && fs.existsSync(designMdFile(root))
   ? `## Design system\nFollow ${designMdFile(root)} as the style spec (colors, type, spacing, components) for any UI you build or change.` : '';

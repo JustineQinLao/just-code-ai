@@ -161,6 +161,21 @@ Answer questions, explain code, run commands and change files when they ask. Not
 the user commits themselves. Keep replies short and concrete. Do not start long-running servers in the foreground: start them detached.
 Never wait in long loops (sleep inside for/while): one command should finish within about a minute, so the user sees progress.`;
 
+// The project session (one per project): chat, plans and folder tasks share it, so the project is read once and the
+// prompt cache holds. Identical for every message; what each one is comes in the message itself.
+export const PROJECT_APPEND = `You are the project's Claude in JustCode. Chat, planning and tasks for this project all come to you, one message at a time, in the project folder.
+Each message starts with its kind: [TASK <id>] (build that task), [CHAT] (talk with the user) or [PLAN] (plan tasks, read-only). Follow the rules of that kind for that message only.
+[TASK <id>]: ${TASK_APPEND.split('\n').slice(1).join('\n')}
+JustCode commits the task when it finishes: do not commit or push yourself. When the task is done, end your turn.
+[CHAT]: answer, explain, run commands, and change files only when the user asks. Nothing is committed for a chat. Keep replies short.
+[PLAN]: read only. Never write or edit files and never run commands that change anything; reply with the plan and its tasks block, as the message says.
+When a message asks you to update .justcode/state.md, rewrite it in the same headings it has (What this is, Commands, Key places, Current milestone, Done recently, Next, Known problems), at most about 2,000 words.
+.justcode/state.md describes the project: read it before exploring, and prefer it over rereading files you already know.`;
+
+export const taskMessage = (t: Task, brief: string, notes?: string) => [`[TASK ${t.id}]\n${taskPrompt(t, brief)}`, notes].filter(Boolean).join('\n\n');
+export const chatMessage = (text: string) => `[CHAT]\n${text}`;
+export const planMessage = (first: string) => `[PLAN]\n${PLANNER_APPEND}\n\n${first}`;
+
 // Which Claude settings a session loads. Lean (default): the project's own (.claude/, CLAUDE.md, settings.local.json),
 // not your personal plugins, skills, memory and MCP servers, which add ~7k tokens to every request. Your personal
 // allow rules are still applied (userAllowRules).
