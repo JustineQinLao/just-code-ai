@@ -137,3 +137,105 @@ test('project options are identical for every task, chat and plan', async () => 
   assert.equal(o.cwd, root);
   r.dispose();
 });
+
+// A stand-in for Session: records what it was started and sent with, and ends turns on demand.
+import { EventEmitter } from 'events';
+class FakeSession extends EventEmitter {
+  open = true; context = 0; firsts: string[] = []; sent: string[] = []; killed = false; interrupted = 0;
+  constructor(readonly id: string, readonly resume: boolean) { super(); }
+  async start(first?: string) { if (first) this.firsts.push(first); }
+  send(text: string) { this.sent.push(text); return true; }
+  turn(text = 'ok', extra: Record<string, unknown> = {}) { this.emit('turn', { ok: true, text, sessionId: this.id, ...extra }); }
+  exit(error?: string) { this.open = false; this.emit('exit', error); }
+  answer() { return true; }
+  async interrupt() { this.interrupted++; }
+  kill() { this.killed = true; this.open = false; }
+}
+const lineFor = async (opts: { saved?: any; exists?: boolean; now?: number } = {}) => {
+  const { ProjectLine } = await import('../projectline');
+  const made: FakeSession[] = [];
+  let saved = opts.saved;
+  const line = new ProjectLine({
+    make: async (id: string, resume: boolean) => { const s = new FakeSession(id, resume); made.push(s); return s as any; },
+    exists: () => opts.exists ?? true, seed: () => '# Project state\nseed',
+    saved: () => saved, save: (p: any) => { saved = p; },
+    rolloverTokens: () => 80_000, ttlMs: () => 3_600_000, now: () => opts.now ?? 1_000_000_000,
+  });
+  return { line, made, saved: () => saved };
+};
+const tick = () => new Promise(r => setImmediate(r));
+
+test('needsRollover: over tokens or past the cache lifetime', async () => {
+  const { needsRollover } = await import('../projectline');
+  const t = 1e12;
+  assert.equal(needsRollover(90_000, t, t, 80_000, 3.6e6), true);
+  assert.equal(needsRollover(10_000, t - 61 * 60e3, t, 80_000, 3.6e6), true);
+  assert.equal(needsRollover(10_000, t - 60e3, t, 80_000, 3.6e6), false);
+  assert.equal(needsRollover(0, undefined, t, 80_000, 3.6e6), true);
+});
+
+test('a chat sent mid-task waits and its turn goes to the chat', async () => {
+  const { line, made } = await lineFor();
+  const turns: any[] = [];
+  line.on('turn', (o: any) => turns.push(o));
+  line.send({ kind: 'task', id: 'A' }, '[TASK A]\ndo a');
+  await tick();
+  line.send({ kind: 'chat', id: 'C' }, '[CHAT]\nhi');
+  assert.deepEqual(line.queued, [{ kind: 'chat', id: 'C' }]);
+  assert.equal(made.length, 1);
+  made[0].turn();
+  await tick();
+  assert.deepEqual(turns[0], { kind: 'task', id: 'A' });
+  assert.deepEqual(made[0].sent, ['[CHAT]\nhi']);
+  made[0].turn();
+  await tick();
+  assert.deepEqual(turns[1], { kind: 'chat', id: 'C' });
+  assert.equal(line.owner, undefined);
+});
+
+test('a fresh line starts from the cheat sheet; a warm one resumes', async () => {
+  const cold = await lineFor();
+  cold.line.send({ kind: 'chat', id: 'C' }, '[CHAT]\nhi');
+  await tick();
+  assert.equal(cold.made[0].resume, false);
+  assert.match(cold.made[0].firsts[0], /^# Project state[\s\S]*\[CHAT\]\nhi$/);
+  assert.equal(cold.saved().sessionId, cold.made[0].id);
+  const warm = await lineFor({ saved: { sessionId: 'old', startedAt: 1, lastTurnAt: 1_000_000_000 - 60_000 } });
+  warm.line.send({ kind: 'chat', id: 'C' }, '[CHAT]\nhi');
+  await tick();
+  assert.equal(warm.made[0].id, 'old');
+  assert.equal(warm.made[0].resume, true);
+  assert.equal(warm.made[0].firsts[0], '[CHAT]\nhi');
+  const stale = await lineFor({ saved: { sessionId: 'old', startedAt: 1, lastTurnAt: 1 } });
+  stale.line.send({ kind: 'chat', id: 'C' }, '[CHAT]\nhi');
+  await tick();
+  assert.notEqual(stale.made[0].id, 'old');
+  assert.deepEqual(stale.saved().pastSessions, ['old']);
+});
+
+test('an exit while a task owns the line fails that task and the next message resumes', async () => {
+  const { line, made } = await lineFor();
+  const exits: any[] = [];
+  line.on('exit', (o: any, e?: string) => exits.push([o, e]));
+  line.send({ kind: 'task', id: 'A' }, '[TASK A]\na');
+  await tick();
+  made[0].turn();
+  await tick();
+  line.send({ kind: 'task', id: 'B' }, '[TASK B]\nb');
+  await tick();
+  made[0].exit('boom');
+  await tick();
+  assert.deepEqual(exits[0], [{ kind: 'task', id: 'B' }, 'boom']);
+  line.send({ kind: 'chat', id: 'C' }, '[CHAT]\nc');
+  await tick();
+  assert.equal(made.length, 2);
+  assert.equal(made[1].id, made[0].id);
+  assert.equal(made[1].resume, true);
+});
+
+test('the store keeps the project session', () => {
+  const { root } = repo();
+  const s = new Store(root);
+  s.setProject({ sessionId: 'p1', startedAt: 5 });
+  assert.equal(new Store(root).data.project!.sessionId, 'p1');
+});

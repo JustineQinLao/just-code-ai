@@ -84,7 +84,8 @@ export interface Review { state: 'running' | 'pass' | 'fail' | 'error'; unreview
 // rules: what you approved with "Always" on a card, kept for every task of this project.
 // queue: Run all's remaining tasks, so a reload continues it.
 // plannerCostUsd: planning chats' estimated cost, which counts toward the project budget.
-export interface Board { sprints: Sprint[]; tasks: Task[]; rules?: string[]; queue?: string[]; plannerCostUsd?: number; plannerCostSeen?: Record<string, number> }
+// project: the project session (chat, plans, folder tasks share it), so a reload resumes the same Claude.
+export interface Board { sprints: Sprint[]; tasks: Task[]; rules?: string[]; queue?: string[]; plannerCostUsd?: number; plannerCostSeen?: Record<string, number>; project?: { sessionId: string; startedAt: number; lastTurnAt?: number; pastSessions?: string[] } }
 
 // The Agent SDK's total_cost_usd is a running total: for the whole query() so far (each turn of a streaming session
 // reports the total, not its own share) and, on resume, including the session's earlier spend. Adding results up
@@ -115,7 +116,9 @@ export class Store {
       for (const t of tasks) if (t && (t.where as string) === 'root') t.where = 'direct'; // renamed once
       for (const t of tasks) if ((t?.review?.issues as unknown[] | undefined)?.some(i => typeof i === 'string')) // plain strings before issue tracking
         t.review.issues = trackIssues(undefined, (t.review.issues as unknown[]).map(String));
-      return { sprints: b.sprints ?? [], tasks, rules: Array.isArray(b.rules) ? b.rules : [], queue: Array.isArray(b.queue) ? b.queue : [] };
+      return { sprints: b.sprints ?? [], tasks, rules: Array.isArray(b.rules) ? b.rules : [], queue: Array.isArray(b.queue) ? b.queue : [],
+        ...(typeof b.plannerCostUsd === 'number' ? { plannerCostUsd: b.plannerCostUsd, plannerCostSeen: b.plannerCostSeen } : {}),
+        ...(typeof b.project?.sessionId === 'string' ? { project: b.project } : {}) };
     } catch {
       // Hand-edited or merge-conflicted: keep a copy before the next save replaces it, so nothing is lost.
       const copy = `${this.file}.corrupt-${Date.now()}`;
@@ -229,6 +232,12 @@ export class Store {
     this.fresh();
     if (JSON.stringify(ids) === JSON.stringify(this.board.queue ?? [])) return;
     this.board.queue = ids;
+    this.save();
+  }
+
+  setProject(p: NonNullable<Board['project']>) {
+    this.fresh();
+    this.board.project = p;
     this.save();
   }
 
