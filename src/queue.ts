@@ -149,7 +149,8 @@ export const queueMethods = {
       changed = true;
       if (this.store.task(id)?.status !== 'todo') continue; // started by hand, moved or deleted meanwhile
       const next = this.store.task(id)!;
-      if (next.where === 'direct' && !next.init && this.openDirect(id)) { keep.push(id); continue; } // one direct task at a time
+      // One folder task at a time, and none while a Finish or merge is committing (it would refuse and drop out of the queue).
+      if (next.where === 'direct' && !next.init && (this.openDirect(id) || this.busy.size)) { keep.push(id); continue; }
       const waits = this.waitsFor(next);
       if (waits.length) {
         keep.push(id);

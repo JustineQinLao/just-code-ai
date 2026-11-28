@@ -499,3 +499,42 @@ test('the planner plans fewer, bigger tasks and never asks for verify tasks', as
   const skill = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'skill.ts'), 'utf8');
   assert.match(skill, /Never add separate verify, test, recapture or integrate tasks/);
 });
+
+test('cost proof: 5 folder tasks, a plan and a chat start one session, no per-task review or checks, and one test run at the end', async () => {
+  const { root } = repo();
+  const S = await import('../state');
+  const Ch = await import('../checks');
+  fs.mkdirSync(path.join(root, '.justcode'), { recursive: true });
+  fs.writeFileSync(S.stateFile(root), '# Project state\n\n## Commands\n- test: node -e "process.exit(0)"\n');
+  const store = new Store(root), r = runner(store, [], { ...leanSettings, review: { auto: true }, checkTimeoutMinutes: 1 }), st = stubSessions();
+  const calls = { review: 0, check: 0, testRuns: 0 };
+  r.review = async () => { calls.review++; }; r.check = async () => { calls.check++; return 'pass'; };
+  const orig = Ch.runChecks;
+  (Ch as any).runChecks = async (...a: any[]) => { calls.testRuns++; return orig.apply(Ch, a as any); };
+  const options = new Set<string>();
+  try {
+    const sp = store.addSprint('Shop');
+    const ids = [1, 2, 3, 4, 5].map(n => store.addTask({ title: `Task ${n}`, mode: 'auto', where: 'direct', sprintId: sp.id }).id);
+    await r.startPlanner('plan the shop', []); await settle();
+    const s = st.started[0].s;
+    options.add(JSON.stringify({ a: s.o.append, al: s.o.allowed, d: s.o.addDirs, m: s.o.model }));
+    st.turn(s, 'plan done'); await settle();
+    const chat = store.addTask({ title: 'Chat', mode: 'auto', chat: true, where: 'direct' });
+    await r.run(chat.id, 'how is it going'); await settle();
+    st.turn(s, 'fine'); await settle();
+    r.runAll(ids);
+    for (let i = 0; i < 12; i++) {
+      await settle(25);
+      fs.writeFileSync(path.join(root, `f${i}.txt`), 'x');
+      if (s.state === 'running') st.turn(s, 'done');
+    }
+    await settle(60);
+    assert.equal(st.started.length, 1, 'one session start for plan, chat, 5 tasks and the feature end');
+    assert.equal(calls.review, 0);
+    assert.equal(calls.check, 0);
+    assert.equal(calls.testRuns, 1);
+    assert.ok(ids.every(id => store.task(id)!.status === 'done'));
+    assert.equal(store.sprint(sp.id)!.endState, 'pass');
+    assert.equal(options.size, 1);
+  } finally { (Ch as any).runChecks = orig; st.restore(); r.line.kill(); r.dispose(); }
+});
