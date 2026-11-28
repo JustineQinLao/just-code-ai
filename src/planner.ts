@@ -19,7 +19,7 @@ import { loadPolicy, violations, toolArg } from './policy';
 import { trackIssues, openIssues, acceptedIssues, roundLimit } from './issues';
 import { transcript } from './claude';
 import { taskText, PlanWhere } from './claude';
-import { carryOver, discoverAgents, reviewPrompt, runReview, sessionExists, sessionSize, taskPrompt, adb, userAllowRules, addUsage, Usage, PLANNER_APPEND, plannerFirst, parseProposals, RefineResult, artifactBrief, installedPlugin, webOptions } from './claude';
+import { carryOver, discoverAgents, reviewPrompt, runReview, sessionExists, sessionSize, taskPrompt, adb, userAllowRules, addUsage, Usage, PLANNER_APPEND, plannerFirst, planMessage, parseProposals, RefineResult, artifactBrief, installedPlugin, webOptions } from './claude';
 import * as A from './artifacts';
 import { ensurePlugin, pluginDir } from './plugin';
 import * as C from './checks';
@@ -31,11 +31,11 @@ import { BASELINE, sha, TEST_CMD, UI_FILE, effectiveMode } from './runner';
 // Attached to Runner.prototype in runner.ts; `this` is the project's Runner.
 export const plannerMethods = {
   plannerLive(this: Runner) {
-    const s = this.planner;
-    if (!s?.open && !this.plannerProposals) return undefined;
-    return { run: s?.open ? s.state : 'idle', steps: s?.steps ?? [], proposals: this.plannerProposals, targets: this.plannerTargets, others: this.plannerOthers, context: s?.context ?? 0, model: s?.model, note: this.plannerNote, turnAt: this.plannerTurnAt, sprint: this.plannerSprint,
+    const s = this.planner, mine = this.line.owner?.kind === 'plan';
+    if (!this.plannerOn && !this.plannerProposals) return undefined;
+    return { run: mine && s?.open ? s.state : this.line.has({ kind: 'plan' }) ? 'starting' : 'idle', steps: mine && s ? s.steps.slice(Math.max(0, this.planFrom)) : this.planSteps, proposals: this.plannerProposals, targets: this.plannerTargets, others: this.plannerOthers, context: s?.context ?? 0, model: s?.model, note: this.plannerNote, turnAt: this.plannerTurnAt, sprint: this.plannerSprint,
       branch: this.plannerBranch, where: this.planWhere(),
-      asks: s?.open ? [...s.asks.values()].filter(a => a.kind === 'question') : [] };
+      asks: mine && s?.open ? [...s.asks.values()].filter(a => a.kind === 'question') : [] };
   },
 
   // Where the proposed tasks run, as the panel's picker starts: what Claude set from the request, else the Default
@@ -61,7 +61,9 @@ export const plannerMethods = {
     const bin = this.d.bin();
     if (!bin) throw new Error('Claude Code is not installed. Open JustCode: Check Setup.');
     if (this.d.limits.held()) throw new Error('Your Claude usage limit is reached. Try again after the reset.');
-    this.planner?.kill();
+    if (this.line.owner?.kind === 'plan') await this.line.interrupt();
+    this.line.drop({ kind: 'plan' });
+    this.plannerOn = true; this.planSteps = [];
     this.plannerTargets = targetIds;
     // Reworking a sprint also checks the tasks already started or done in it.
     const sid = sprint ? this.store.data.sprints.find(x => x.name === sprint.name && !x.closed)?.id : undefined;
@@ -79,33 +81,19 @@ export const plannerMethods = {
     this.useLinkedSources(sid, instruction);
     const tasks = targetIds.map(id => this.store.task(id)).filter((t): t is Task => !!t);
     const set = this.d.settings();
-    this.plannerSession = randomUUID();
+    this.plannerSession = this.store.data.project?.sessionId;
     A.logPrompt(this.root, { kind: 'plan', text: instruction, sessionId: this.plannerSession, title: sprint ? `Edit ${sprint.name}` : 'Plan' });
     // The planner's map: the freshest one with the sprint's work (a task folder on the sprint branch), since the project
     // folder may be on another branch (main without the sprint's code); else the project folder's.
     const mapDir = this.plannerMapDir(sid);
     const map = await CodeMap.forSession(mapDir, this.root, set.codeMap !== false);
     const mapNotes = map.rule ? await this.mapNotes(mapDir, instruction, true) : '';
-    const s = new Session({
-      // Not Claude Code's plan mode: it tells Claude to write a plan file, which a read-only chat cannot, so each turn
-      // spent tokens on a refused Write. Default mode with the write tools removed keeps it read-only.
-      bin, cwd: this.root, sessionId: this.plannerSession, resume: false, mode: 'default', model: set.plannerModel || undefined,
-      append: [PLANNER_APPEND, map.rule].filter(Boolean).join('\n\n'),   // no terse replies: its drafts become task text
-      readOnly: true, effort: set.plannerEffort || undefined,
-      allowed: [...userAllowRules(), ...map.allowed], rules: () => userAllowRules(), env: this.d.env(), idleMs: 30 * 60_000, label: 'Planner', personal: set.personalSetup, plugins: this.plugins(), guard: this.guard(undefined, this.root),
-    });
-    this.planner = s;
-    s.on('change', () => this.changed());
-    s.on('rate', info => this.d.limits.update(info));
-    s.on('turn', turn => { this.onPlannerTurn(turn); });
-    // Questions show in the planning panel. Anything else that asks (a command that is not read-only) is declined.
-    s.on('ask', a => { if (a.kind !== 'question') setImmediate(() => s.answer({ id: a.id, choice: 'deny', message: 'Read-only planning chat: use Read, Grep, Glob or read-only commands (ls, cat, grep, git log), and reply with the proposed task list.' })); });
-    s.on('exit', () => this.changed());
+    // The plan runs in the project session (read-only by its guard), so planning reuses what it already read.
     const sprints = this.store.data.sprints.filter(x => !x.closed).map(x => ({ name: x.name, goal: x.goal }));
     const planSources = A.sprintSources(A.loadSources(this.root), sid ? this.store.data.sprints.find(x => x.id === sid) : undefined);
     const arts = A.artifactsSection(this.root, planSources, x => this.store.task(x)?.title);
-    await s.start((A.projectSection(this.root) ? `${A.projectSection(this.root)}\n\n` : '') + A.sourceLines(this.root, planSources) + (arts ? `${arts}\n\n` : '') + plannerFirst(tasks.map(t => ({ id: t.id, title: t.title, description: t.description })), instruction, sprints, sprint,
-      others.map(t => ({ id: t.id, title: t.title, description: t.description, status: t.status })), into && this.store.data.sprints.some(x => x.name === into && !x.closed) ? into : undefined, this.plannerBranch) + mapNotes);
+    this.line.send({ kind: 'plan' }, planMessage((A.projectSection(this.root) ? `${A.projectSection(this.root)}\n\n` : '') + A.sourceLines(this.root, planSources) + (arts ? `${arts}\n\n` : '') + plannerFirst(tasks.map(t => ({ id: t.id, title: t.title, description: t.description })), instruction, sprints, sprint,
+      others.map(t => ({ id: t.id, title: t.title, description: t.description, status: t.status })), into && this.store.data.sprints.some(x => x.name === into && !x.closed) ? into : undefined, this.plannerBranch) + mapNotes));
     this.plannerMap = map.rule ? mapDir : undefined;
     this.changed();
   },
@@ -120,7 +108,7 @@ export const plannerMethods = {
     this.changed();
   },
 
-  plannerAnswer(this: Runner, a: Answer) { this.planner?.answer(a); },
+  plannerAnswer(this: Runner, a: Answer) { if (this.line.owner?.kind === 'plan') this.line.answer(a); },
 
   // JustCode asks the code map itself (the planner rarely does): the project's outline (first message only) and the
   // files and names most related to the request, so the planner writes exact "Files:" lines without searching.
@@ -137,10 +125,9 @@ export const plannerMethods = {
   },
 
   async plannerSay(this: Runner, text: string) {
-    if (!this.planner?.open) throw new Error('The planning chat has ended. Start it again.');
+    if (!this.plannerOn) throw new Error('The planning chat has ended. Start it again.');
     const notes = this.plannerMap ? await this.mapNotes(this.plannerMap, text, false) : '';
-    if (!this.planner?.open) throw new Error('The planning chat has ended. Start it again.');
-    this.planner.send(text + notes);
+    this.line.send({ kind: 'plan' }, `[PLAN]\n${text}${notes}`);
     A.logPrompt(this.root, { kind: 'plan', text, sessionId: this.plannerSession, title: 'Plan' });
     this.plannerTurnAt = Date.now();
   },
@@ -160,7 +147,7 @@ export const plannerMethods = {
       .catch(e => this.d.notify('error', `"${t.title}": ${e.message}`, t.id));
   },
 
-  stopPlanner(this: Runner) { this.planner?.kill(); this.planner = undefined; this.plannerProposals = undefined; this.plannerTargets = []; this.changed(); },
+  stopPlanner(this: Runner) { if (this.line.owner?.kind === 'plan') void this.line.interrupt(); this.line.drop({ kind: 'plan' }); this.plannerOn = false; this.planSteps = []; this.plannerProposals = undefined; this.plannerTargets = []; this.changed(); },
 
   // Applies the proposals the user kept: edits, adds (in order), removes, reorder of the To do tasks.
   // Where a task lands: the sprint Claude named (created when the board has no open sprint of that name), else an

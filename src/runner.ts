@@ -10,7 +10,7 @@ import * as CodeMap from './codemap';
 import * as Terse from './terse';
 import * as App from './app';
 import { setupSkillBody, designFromCodeBody, fixDesignSteps } from './skill';
-import { Session, SessionOptions, Answer, Ask, AgentNode, TurnEnd, RunState } from './session';
+import { Session, SessionOptions, Answer, Ask, AgentNode, TurnEnd, RunState, Step } from './session';
 import * as R from './registry';
 import * as Audit from './audit';
 import { SecretsFound, describeSecrets } from './secrets';
@@ -494,7 +494,7 @@ export class Runner {
       ss.on('ask', a => { if (a.kind === 'plan' && a.plan && line.owner?.kind === 'task') try { A.writePlan(this.root, line.owner.id, a.plan); } catch { /* the card still shows it */ } });
     });
     line.on('deliver', (o, s) => {
-      if (o.kind === 'plan') return;
+      if (o.kind === 'plan') { this.planFrom = (s as unknown as Session).steps.length - this.planSteps.length; this.plannerTurnAt = Date.now(); return; }
       const ss = s as unknown as Session, t = this.store.task(o.id);
       this.sessions.set(o.id, ss);
       this.lineFrom.set(o.id, ss.steps.length);
@@ -503,7 +503,11 @@ export class Runner {
       if (t && !t.chat) { const m = this.modeFor(t); if (ss.mode !== m) void ss.setMode(m).catch(() => undefined); }
     });
     line.on('ask', (o, a) => {
-      if (o.kind === 'plan') return;
+      // Planning is read-only: anything it asks to run that is not a question is declined (the guard says why).
+      if (o.kind === 'plan') {
+        if (a.kind !== 'question') setImmediate(() => line.answer({ id: a.id, choice: 'deny', message: 'Read-only planning: use Read, Grep, Glob or read-only commands (ls, cat, grep, git log), and reply with the proposed task list.' }));
+        return;
+      }
       const t = this.store.task(o.id);
       if (t) this.d.notify('warn', `"${t.title}" needs you: ${a.kind === 'question' ? 'Claude has a question' : `${a.tool} ${a.detail}`.slice(0, 120)}`, o.id, true);
     });
@@ -512,7 +516,8 @@ export class Runner {
       const p = this.store.data.project, prev = p && p.sessionId === sid ? p.seen ?? 0 : 0;
       const delta = total >= prev ? total - prev : total;
       if (p && p.sessionId === sid) this.store.setProject({ ...p, seen: total });
-      if (o.kind === 'plan') return void (this as any).onPlannerTurn?.({ ...turn, costUsd: (this.store.data.plannerCostSeen?.[sid ?? ''] ?? 0) + delta });
+      if (o.kind === 'plan') this.planSteps = (this.line.session as unknown as Session | undefined)?.steps.slice(Math.max(0, this.planFrom)) ?? this.planSteps;
+      if (o.kind === 'plan') return void this.onPlannerTurn({ ...turn, costUsd: (this.store.data.plannerCostSeen?.[sid ?? ''] ?? 0) + delta });
       const s = this.sessions.get(o.id), edited = s?.takeEdited() ?? [];
       this.sessions.delete(o.id); this.lineFrom.delete(o.id);
       const t = this.store.task(o.id);
@@ -776,7 +781,10 @@ export class Runner {
 
   // A read-only chat that plans new tasks or edits the To do list. You see its history and keep talking to it; it
   // maintains a proposed task list you apply when ready. One per project; lives only while open.
-  planner?: Session;
+  plannerOn = false;          // a planning chat is open (it runs in the project session)
+  planFrom = 0;               // where its steps start in the project session's log
+  planSteps: Step[] = [];     // its steps when the session last answered it (it may be working on a task now)
+  get planner(): Session | undefined { return this.plannerOn ? this.line.session as Session | undefined : undefined; }
   plannerSession?: string;
   plannerMap?: string;        // the folder whose code map the planner uses (see plannerMapDir)
   plannerOthers: string[] = [];         // started and done tasks of the sprint: checked, changed only if needed
@@ -810,7 +818,7 @@ export class Runner {
     this.unsub.dispose();
     clearTimeout(this.sweepTimer);
     clearTimeout(this.pumpTimer);
-    this.planner?.kill();
+    this.line.kill();
     for (const s of this.sessions.values()) s.kill();
     this.sessions.clear();
     for (const r of this.reviews.values()) r.ac.abort();

@@ -31,18 +31,6 @@ export function captureSessions() {
   return { started, restore: () => { Session.prototype.start = orig; } };
 }
 
-test('the planner session is read-only with the planner effort', async () => {
-  const { root } = repo();
-  const r = runner(new Store(root), [], { plannerModel: 'sonnet', plannerEffort: 'low' });
-  const cap = captureSessions();
-  try {
-    await r.startPlanner('plan x', []);
-    const o = cap.started[0].o;
-    assert.equal(o.readOnly, true);
-    assert.equal(o.effort, 'low');
-  } finally { cap.restore(); r.planner?.kill(); r.dispose(); }
-});
-
 test('one model setting drives tasks, planner and review', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
   const conf = [pkg.contributes.configuration].flat().reduce((o: any, c: any) => ({ ...o, ...c.properties }), {});
@@ -335,5 +323,63 @@ test('handing a folder task to Remote Control closes the shared session first', 
     await r.handoff(a.id);
     assert.equal(s.open, false);
     assert.equal(r.line.session, undefined);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('planning refuses Write and non-read-only Bash even in bypass mode', async () => {
+  const { root } = repo();
+  const r = runner(new Store(root), [], leanSettings);
+  r.defaultMode = 'bypassPermissions';
+  (r.line as any).cur = { kind: 'plan' };
+  const g = r.lineGuard();
+  assert.match(g('Write', { file_path: path.join(root, 'a.txt') }) ?? '', /read-only/);
+  assert.match(g('Bash', { command: 'npm i' }) ?? '', /read-only/);
+  assert.match(g('Bash', { command: 'ls && rm -rf x' }) ?? '', /read-only/);
+  assert.equal(g('Bash', { command: 'git log -3 && ls src | head' }), undefined);
+  assert.equal(g('Read', { file_path: path.join(root, 'a.txt') }), undefined);
+  (r.line as any).cur = { kind: 'task', id: 'x' };
+  assert.equal(g('Write', { file_path: path.join(root, 'a.txt') }), undefined);
+  r.dispose();
+});
+
+test('a plan after a task reuses the task session', async () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    const a = store.addTask({ title: 'A', mode: 'auto', where: 'direct' });
+    await r.run(a.id); await settle();
+    st.turn(st.started[0].s); await settle();
+    await r.startPlanner('plan the cart', []); await settle();
+    assert.equal(st.started.length, 1);
+    assert.match(st.sent[0].text, /^\[PLAN\]\n/);
+    assert.ok(r.planner);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('proposals from a routed plan turn are parsed', async () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    await r.startPlanner('plan the cart', []); await settle();
+    assert.match(st.started[0].first!, /\[PLAN\]\n/);
+    st.turn(st.started[0].s, 'Plan:\n```tasks\n[{"title":"Cart page","goal":"a cart"}]\n```', 0.2); await settle();
+    assert.equal(r.plannerProposals?.[0]?.title, 'Cart page');
+    assert.equal(Math.round((store.data.plannerCostUsd ?? 0) * 100), 20);
+    assert.equal(r.planner && r.plannerLive()?.run !== undefined, true);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('a permission request while planning is declined at once; a question is not', async () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    await r.startPlanner('plan it', []); await settle();
+    const answered: any[] = [];
+    r.line.answer = (a: any) => { answered.push(a); return true; };
+    const s = st.started[0].s;
+    s.ev.emit('ask', { id: 'p1', kind: 'permission', tool: 'Bash', detail: 'npm i' });
+    s.ev.emit('ask', { id: 'q1', kind: 'question', tool: 'AskUserQuestion', detail: '' });
+    await settle(5);
+    assert.deepEqual(answered.map(a => [a.id, a.choice]), [['p1', 'deny']]);
   } finally { st.restore(); r.line.kill(); r.dispose(); }
 });

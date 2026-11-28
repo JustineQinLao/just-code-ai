@@ -24,6 +24,9 @@ import { BASELINE, sha, TEST_CMD, UI_FILE, effectiveMode } from './runner';
 
 // Runner methods: Project policy, budgets, the secret scan, the audit log and the artifact registry, as a task runs.
 // Attached to Runner.prototype in runner.ts; `this` is the project's Runner.
+// Shell commands a planning turn may run: they only read.
+export const READ_ONLY_BASH = /^(ls|cat|head|tail|wc|grep|rg|find|tree|pwd|echo|sed -n|git (log|show|diff|status|branch|ls-files|rev-parse))\b/;
+
 export const guardMethods = {
   // The registry learns which artifacts a task is built on: its artifact sources and any links in its text.
   linkArtifacts(this: Runner, t: Task, sources: A.Source[]) {
@@ -127,8 +130,19 @@ export const guardMethods = {
     };
   },
 
-  // The project session's guard: the project policy, as for any session.
-  lineGuard(this: Runner) { return this.guard(undefined, this.root); },
+  // The project session's guard: the project policy for the task it is working on, and while it plans, read-only
+  // (whatever the permission mode: bypass approves everything, so the guard is what keeps planning from editing).
+  lineGuard(this: Runner) {
+    return (tool: string, input: Record<string, unknown>) => {
+      const o = this.line?.owner;
+      const why = this.guard(o?.kind === 'task' ? o.id : undefined, this.root)(tool, input);
+      if (why || o?.kind !== 'plan') return why;
+      const cmd = typeof input.command === 'string' ? input.command : '';
+      const parts = cmd.split(/&&|\|\||;|\||\n|\$\(|`/).map(s => s.trim()).filter(Boolean);
+      const blocked = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool) || (tool === 'Bash' && (!parts.length || parts.some(p => !READ_ONLY_BASH.test(p) || />/.test(p))));
+      return blocked ? 'Planning is read-only: use Read, Grep, Glob or read-only commands, and reply with the tasks block.' : undefined;
+    };
+  },
 
   audit(this: Runner, event: Audit.AuditEvent, taskId?: string, detail?: string, actor: Audit.Actor = 'justcode') {
     Audit.log(this.root, { actor, event, taskId, sprintId: taskId ? this.store.task(taskId)?.sprintId : undefined, detail });
