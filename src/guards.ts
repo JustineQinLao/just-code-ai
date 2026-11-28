@@ -27,6 +27,14 @@ import { BASELINE, sha, TEST_CMD, UI_FILE, effectiveMode } from './runner';
 // Shell commands a planning turn may run: they only read.
 export const READ_ONLY_BASH = /^(ls|cat|head|tail|wc|grep|rg|find|tree|pwd|echo|sed -n|git (log|show|diff|status|branch|ls-files|rev-parse))\b/;
 
+// A note for a task that cost over twice what this project's done tasks average (once there are at least 5 to compare).
+export function costWarning(t: Task, all: Task[]): string | undefined {
+  const others = all.filter(x => x.id !== t.id && x.status === 'done' && (x.costUsd ?? 0) > 0);
+  if (others.length < 5 || !t.costUsd) return;
+  const avg = others.reduce((n, x) => n + x.costUsd!, 0) / others.length;
+  if (t.costUsd > 2 * avg) return `This task cost $${t.costUsd.toFixed(2)}, over 2× this project's average ($${avg.toFixed(2)}).`;
+}
+
 export const guardMethods = {
   // The registry learns which artifacts a task is built on: its artifact sources and any links in its text.
   linkArtifacts(this: Runner, t: Task, sources: A.Source[]) {

@@ -726,6 +726,8 @@ export class Runner {
     if (t.init === 'fixdesign') this.designSetupDone(id);   // the setup made the reference: the style check runs (no Claude)
     else this.store.updateTask(id, { status: t.status === 'done' ? 'done' : 'review', live: undefined, reply, costUsd: cost });
     if (!t.init && this.checkBudget(id)) return;
+    const pricey = !t.init && !t.chat ? costWarning({ ...t, costUsd: cost }, this.store.data.tasks) : undefined;
+    if (pricey && !t.warning) this.store.updateTask(id, { warning: pricey });
     this.emptyAt.delete(id);
     if (!committed && t.worktree && !(await this.hasWork(id))) this.emptyAt.add(id); // Claude only answered: nothing to review
     // No project file changed: nothing for a later task to build on, so Run all does not wait for this one.
@@ -863,6 +865,7 @@ import { plannerMethods } from './planner';
 import { sessionMethods } from './sessions';
 import { guardMethods } from './guards';
 import { featureEndMethods } from './featureend';
+import { costWarning } from './guards';
 
 // The Runner's methods live in one file per concern (queue, checks, review, merge, planner, guards).
 type Methods = typeof queueMethods & typeof checkMethods & typeof reviewMethods & typeof mergeMethods & typeof plannerMethods & typeof sessionMethods & typeof guardMethods & typeof featureEndMethods;

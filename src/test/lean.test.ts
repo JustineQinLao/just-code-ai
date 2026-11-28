@@ -481,3 +481,21 @@ test('end step runs once when the last open task is archived', async () => {
     assert.equal(lineTexts(st).length, 1);
   } finally { st.restore(); r.line.kill(); r.dispose(); }
 });
+
+test('costWarning flags a task over twice the average', async () => {
+  const { costWarning } = await import('../guards');
+  const done = (c: number, i: number): any => ({ id: `d${i}`, title: 't', status: 'done', costUsd: c, mode: 'auto', created: 1 });
+  const all = [0.5, 0.5, 0.5, 0.5, 0.5].map(done);
+  assert.match(costWarning({ ...done(1.2, 9), id: 'x' }, all) ?? '', /over 2× this project's average/);
+  assert.equal(costWarning({ ...done(0.9, 9), id: 'x' }, all), undefined);
+  assert.equal(costWarning({ ...done(9, 9), id: 'x' }, all.slice(0, 4)), undefined, 'needs 5 others');
+});
+
+test('the planner plans fewer, bigger tasks and never asks for verify tasks', async () => {
+  const C = await import('../claude');
+  assert.match(C.PLANNER_APPEND, /Never add separate verify, test, recapture or integrate tasks/);
+  assert.match(C.PLANNER_APPEND, /Prefer 2-6/);
+  assert.doesNotMatch(C.PLANNER_APPEND, /Integrate and verify|ask me with AskUserQuestion before proposing/);
+  const skill = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'skill.ts'), 'utf8');
+  assert.match(skill, /Never add separate verify, test, recapture or integrate tasks/);
+});

@@ -348,10 +348,10 @@ design folder (\`project/canvas.json\`): follow the \`design-from-artifact\` ski
 ## 3. Split
 
 - One change per task that can be built, reviewed and merged on its own, about a day of work at most.
-- Build order: shared foundations first (models, tokens, components, layout), then features, then tasks that
-  verify or document everything (captures, PDFs, e2e reports) LAST, since they need the work before them.
+- Build order: shared foundations first (models, tokens, components, layout), then features. Never add separate verify, test, recapture or integrate tasks:
+  JustCode runs the tests and one review for the whole feature at its end. Tasks that only document (PDFs, reports) go LAST.
 - A task never depends on a later one. Each leaves the app working.
-- UI: at most 2 screens per task. 3-8 tasks per sprint. More than about 5 in total: group them into sprints, each
+- Design work is one task that builds every screen. Prefer 2-6 bigger tasks per feature. More than about 5 in total: group them into sprints, each
   with a one-line goal; reuse the board's open sprint names when they fit.
 
 ## 4. Write each task
