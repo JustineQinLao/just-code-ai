@@ -859,3 +859,56 @@ test('Direct by default: sprint and unset tasks run in the project folder; only 
   assert.doesNotMatch(composer, /⚡ Quick/);
   assert.match(composer, /Isolated \(costly/);
 });
+
+test('a pasted claude.ai link is still saved and named in the task message', async () => {
+  const A = await import('../artifacts');
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  const saved: string[] = [];
+  // Stands in for the interactive save (artifact-terminal.ts): the link becomes a source with a saved copy.
+  r.d.saveSources = async (text: string) => {
+    saved.push(text);
+    for (const s of A.addLinkSources(root, text)) {
+      const dir = path.join(A.sourceCopy(root, s.id), 'project');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'canvas.json'), '{}');
+      fs.writeFileSync(path.join(dir, 'Home.dc.html'), '<div></div>');
+    }
+  };
+  try {
+    const t = store.addTask({ title: 'Build the screens', description: 'Design: https://claude.ai/artifact/abc-123', mode: 'auto', where: 'direct' });
+    await r.run(t.id); await settle();
+    assert.equal(saved.length, 1);
+    assert.match(saved[0], /https:\/\/claude\.ai\/artifact\/abc-123/);
+    const src = A.loadSources(root)[0];
+    assert.ok(src && A.hasCopy(root, src), 'the link was saved as a source with a copy');
+    assert.equal(st.started.length, 1);
+    const first = st.started[0].first!;
+    assert.match(first, new RegExp(`\\[TASK ${t.id}\\]`));
+    assert.ok(first.includes(A.sourceCopy(root, src.id)), 'the message names the saved copy');
+    assert.match(first, /build every screen/i);
+    assert.doesNotMatch(first, /Fix to match|design-capture|one task per screen/);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('an old fixdesign task runs as a plain task', async () => {
+  const { root } = repo();
+  fs.mkdirSync(path.join(root, '.justcode'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.justcode', 'board.json'), JSON.stringify({ sprints: [], tasks: [
+    { id: 'old1', title: 'Set up Fix to match', mode: 'auto', where: 'direct', status: 'todo', init: 'fixdesign', sources: ['d1'], created: 1 },
+    { id: 'old2', title: 'Match the design styles', mode: 'auto', where: 'direct', status: 'todo', designFix: 1, output: 'artifact', artifactUrl: 'https://claude.ai/artifact/x', publishing: true, created: 2 },
+  ] }));
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    assert.equal(store.data.tasks.length, 2);
+    const a: any = store.task('old1'), b: any = store.task('old2');
+    assert.equal(a.init, undefined);
+    for (const k of ['designFix', 'output', 'artifactUrl', 'publishing']) assert.equal(b[k], undefined, k);
+    await r.run('old1'); await settle();
+    assert.equal(st.started.length, 1);
+    assert.match(st.started[0].first!, /\[TASK old1\]/);
+    assert.doesNotMatch(st.started[0].first!, /Fix the UI to match/);
+    st.turn(st.started[0].s); await settle(60);
+    assert.equal(store.task('old1')!.status, 'review');
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});

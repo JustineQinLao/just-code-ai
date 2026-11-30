@@ -91,11 +91,6 @@
             actions: [['↗ Open app', () => post('openUrl', { url: links[0] })], ...(links[1] ? [['↗ Backend', () => post('openUrl', { url: links[1] }), 'ghost']] : []), ['Details', () => c.open(id, 'activity'), 'ghost'], ['✓ Close', () => post('merge', { id }), 'ghost']] }
         : { text: `⚡ ${t.reply ? t.reply.slice(0, 200) : 'Done, no files changed'}`, tone: 'ok', actions: [['Reply', () => c.open(id, 'activity')], ['✓ Close', () => post('merge', { id })]] };
     }
-    if (t.output === 'artifact') {
-      if (t.publishing) return { text: 'Publishing the page to claude.ai…', tone: 'run', actions: [] };
-      if (t.artifactUrl) return { text: 'Artifact published. Message Claude to change it; the same link updates.', tone: 'ok', actions: [['⧉ Open artifact', () => post('openUrl', { url: t.artifactUrl })], ['Finish', () => post('move', { id, status: 'done' })]] };
-      if (t.status !== 'todo') return { text: 'Finished without a published page.', tone: 'warn', actions: [['Publish', () => post('publishArtifact', { id })], ['Reply', () => c.open(id, 'activity')]] };
-    }
     if (r?.state === 'pass' && r.hold) return { text: `Needs your approval (policy): ${r.hold}. Look at the changes, then ${fin.toLowerCase()}.`, tone: 'warn',
       actions: [[`✓ ${fin}`, () => post('merge', { id })], ['See changes', () => c.open(id, 'changes')], discard] };
     if (r?.state === 'pass') {

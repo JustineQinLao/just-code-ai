@@ -53,10 +53,8 @@ Press **?** on the board for the full guide.
 
 - **Plan and sprints:** **✦ Plan** breaks a goal into tasks with a *Done when* checklist, grouped into sprints with a
   progress bar. **▶ Run all** builds them in order, each one after the one it depends on.
-- **Mockups and pages:** a task that asks for a mockup or a page becomes a web page published to claude.ai, with the
-  link on the card. **⧉ Artifacts** lists every page and link the project has used.
 - **Your design:** **🎨 Design** writes a design guide from the styles your code already uses, so new screens match.
-- **Sources:** attach specs, designs, docs and links under **📎 Sources**; Claude reads them before it starts.
+- **Sources:** attach specs, designs and docs to a task; Claude reads them before it starts.
 - **Budgets and rules:** a cost limit per task and sprint, and files Claude may not change, in `.justcode/policy.json`.
 - **Stays out of your repo:** everything JustCode keeps is in `.justcode/`, which is never committed.
 

@@ -292,42 +292,6 @@
       JC.h('div', { class: 'acts' }, !JC.REMOTE && sp ? JC.btn('Export to .justcode/reports', () => JC.post('sprintReport', { sprintId: sp.id }), 'primary') : '', JC.btn('Copy as Markdown', () => JC.post('copy', { text: md }))));
   }
 
-  // In a sprint view: the sources that sprint uses, then the rest of the project's library to pick from.
-  // In All tasks or Backlog: the whole library, with the sprints using each one.
-  function sourcesDialog() {
-    const all = JC.S.sources || [], sprint = JC.sprintOf(JC.view), used = sprint ? JC.sprintSrcs(sprint.id) : all;
-    const others = sprint ? all.filter(s => !used.includes(s)) : [];
-    const usedBy = s => JC.S.board.sprints.filter(sp => !sp.closed && (!sp.sources || sp.sources.includes(s.id))).map(sp => sp.name);
-    const status = s => !s.artifact ? '' : s.saving
-      ? JC.h('span', { class: 'spill warn', title: 'Claude is saving the artifact\'s files' }, s.asking ? 'Approve in the terminal' : 'Saving…')
-      : s.copy
-      ? JC.h('span', { class: 'spill ok', title: 'Tasks read this saved copy (the link needs a claude.ai sign-in)' }, `✓ Saved${s.savedAt ? ` ${JC.savedAgo(s.savedAt)}` : ''}`)
-      : JC.h('span', { class: 'spill warn', title: 'Tasks cannot open claude.ai links: save a copy first' }, 'Not saved');
-    const row = (s, inSprint) => JC.h('li', { class: 'src' },
-      JC.h('div', { class: 'srchead' },
-        JC.h('span', { class: 'tag' }, s.kind), JC.h('a', { onclick: () => JC.post('openSource', { sourceId: s.id }), title: s.ref }, JC.srcLabel(s)), status(s), JC.h('div', { class: 'spacer' }),
-        s.saving ? JC.btn('Show terminal', () => JC.post('showSaveTerminal', { sourceId: s.id }), 'ghost', 'Open the terminal saving it, e.g. if it asks for approval')
-          : s.artifact && inSprint !== false ? JC.btn(s.copy ? 'Refresh' : 'Save copy', () => JC.post('saveSourceCopy', { sourceId: s.id }), s.copy ? 'ghost' : 'primary', 'Save the artifact\'s files so tasks can read them') : '',
-        inSprint === false ? JC.btn('+ Use in sprint', () => JC.post('sprintSource', { sprintId: sprint.id, sourceId: s.id, on: true }), 'ghost')
-          : sprint ? JC.btn('Remove from sprint', () => JC.post('sprintSource', { sprintId: sprint.id, sourceId: s.id, on: false }), 'ghost', 'Kept in the project; other sprints are unaffected') : '',
-        JC.btn(sprint ? '🗑' : 'Delete…', () => JC.post('removeSource', { sourceId: s.id }), sprint ? 'ghost icon' : 'ghost', 'Delete from the whole project, so it no longer shows here (asks first)')),
-      inSprint === false ? (s.note ? JC.h('p', { class: 'muted small' }, s.note) : '')
-        : JC.h('input', { class: 'grow', value: s.note || '', placeholder: 'What is it? Claude reads this note first', onchange: e => JC.post('editSource', { sourceId: s.id, note: e.target.value }) }),
-      !sprint ? JC.h('p', { class: 'muted small' }, usedBy(s).length ? `Used in: ${usedBy(s).join(', ')}` : 'Not used in any open sprint') : '');
-    const d = dialog(sprint ? `Sources · ${sprint.name}` : 'Project sources',
-      JC.h('p', { class: 'muted' }, sprint
-        ? `What ${sprint.name}'s plans and tasks are built on. Claude reads each note and opens only what it needs. A claude.ai link pasted in this sprint's prompts is added here.`
-        : 'Every source in this project. Each sprint picks the ones it uses: open a sprint in the view menu to choose.'),
-      sprint ? JC.h('h4', {}, `In this sprint (${used.length})`) : '',
-      used.length ? JC.h('ul', { class: 'srclist' }, used.map(s => row(s, sprint ? true : undefined)))
-        : JC.h('p', { class: 'muted empty' }, sprint ? 'Nothing yet. Add a file or link, or use one from the project below.' : 'No sources yet.'),
-      others.length ? JC.h('details', { class: 'srcmore', open: !used.length }, JC.h('summary', {}, `Other project sources (${others.length})`),
-        JC.h('ul', { class: 'srclist' }, others.map(s => row(s, false)))) : '',
-      JC.h('div', { class: 'acts' }, JC.btn('+ Files or folders', () => JC.post('addSource', { kind: 'file', sprintId: sprint?.id }), 'primary'), JC.btn('+ Link', () => JC.post('addSource', { kind: 'url', sprintId: sprint?.id })),
-        JC.btn('Project history', () => JC.post('openArtifact', { which: 'progress' }), 'ghost', 'What merged tasks changed; later tasks read it instead of digging through git')));
-    d.dataset.kind = 'sources';
-  }
-
   // ⚙ → Phone: paired phones, how long each stays signed in, and Revoke.
   function phoneSection() {
     const P = JC.S.phone;
@@ -448,70 +412,18 @@
     return d;
   }
 
-  // Every artifact the project typed, saved or published, with the tasks that used or produced it.
-  function artifactsDialog() {
-    const list = [...(JC.S.registry || [])].sort((a, b) => b.lastSeen - a.lastSeen);
-    const title = id => JC.S.board.tasks.find(t => t.id === id)?.title;
-    const isSource = e => (JC.S.sources || []).some(s => s.kind === 'url' && JC.artKey(s.ref) === e.url);
-    const src = e => (JC.S.sources || []).find(s => s.kind === 'url' && JC.artKey(s.ref) === e.url);
-    const row = e => JC.h('li', { class: 'src' },
-      JC.h('div', { class: 'srchead' },
-        JC.h('span', { class: `tag${e.kind === 'output' ? ' ok' : ''}` }, e.kind === 'output' ? 'published' : 'input'),
-        JC.h('a', { onclick: () => JC.post('openUrl', { url: e.url }), title: e.url }, e.title || e.url.replace(/^https?:\/\//, '')),
-        e.changedAt ? JC.h('span', { class: 'spill warn', title: 'The last refresh found different content' }, `changed ${JC.savedAgo(e.changedAt)}`) : '',
-        e.kind === 'input' && src(e)?.copy ? JC.h('span', { class: 'spill ok' }, `✓ Saved${src(e).savedAt ? ` ${JC.savedAgo(src(e).savedAt)}` : ''}`) : '',
-        JC.h('div', { class: 'spacer' }),
-        e.kind === 'output' ? JC.btn('Open', () => JC.post('openUrl', { url: e.url }), 'ghost') : '',
-        e.kind === 'output' ? JC.btn('Copy link', () => JC.post('copy', { text: e.url }), 'ghost') : '',
-        e.kind === 'input' && isSource(e) ? JC.btn('Refresh copy', () => JC.post('refreshArtifact', { url: e.url }), 'ghost', 'Save the artifact\'s files again') : '',
-        !JC.REMOTE && e.kind === 'input' ? JC.btn('Use as source', () => JC.post('useArtifact', { url: e.url, sprintId: JC.sprintOf(JC.view)?.id }), 'ghost', 'Adds it to 📎 Sources and ticks it for the next task') : '',
-        !JC.REMOTE ? JC.btn('🗑', () => JC.post('removeArtifact', { url: e.url }), 'ghost icon', 'Remove from this list for good (asks first)') : ''),
-      e.taskIds.length ? JC.h('p', { class: 'small wrap' }, e.kind === 'output' ? 'Produced by: ' : 'Used by: ',
-        ...e.taskIds.filter(title).map((id, i) => [i ? ', ' : '', JC.h('a', { title: title(id), onclick: () => { JC.$('#dlg').close(); JC.openTask(id, 'details'); } }, title(id).length > 70 ? `${title(id).slice(0, 70).replace(/\s+\S*$/, '')}…` : title(id))])) : '',
-      JC.h('input', { class: 'grow', value: e.note || '', placeholder: 'Note (Claude reads it in briefs)', onchange: ev => JC.post('artifactNote', { url: e.url, note: ev.target.value }) }));
-    const d = dialog('Artifacts',
-      JC.h('p', { class: 'muted' }, 'Every claude.ai artifact this project used as input or published as a result. Briefs list them, so a later task can build on or update one instead of starting over.'),
-      list.length ? JC.h('ul', { class: 'srclist' }, list.map(row)) : JC.h('p', { class: 'muted empty' }, 'None yet. Paste a claude.ai artifact link in a task or prompt, or run an artifact task.'));
-    d.dataset.kind = 'artifacts';
-    const newest = Math.max(0, ...list.map(e => e.changedAt || 0));
-    if (newest > JC.artSeen) { JC.artSeen = newest; JC.remember(); }
-  }
-
   function designDialog() {
     const has = !!(JC.S.project || {}).designMd;
     const d = dialog('Design', JC.h('p', { class: 'muted' }, has
-      ? 'DESIGN.md is set (.justcode/design/DESIGN.md). UI and artifact tasks follow it.'
-      : 'UI and artifact tasks follow .justcode/design/DESIGN.md. By default Claude writes it from the styles, theme and components your code already uses. For a project with no UI yet, pick one from the catalog or use your own file.'),
+      ? 'DESIGN.md is set (.justcode/design/DESIGN.md). UI tasks follow it.'
+      : 'UI tasks follow .justcode/design/DESIGN.md. By default Claude writes it from the styles, theme and components your code already uses. For a project with no UI yet, pick one from the catalog or use your own file.'),
       JC.h('div', { class: 'acts row' },
         JC.btn(has ? 'Rewrite from project' : 'From this project', () => { d.close(); JC.post('designFromProject'); }, has ? 'ghost' : 'primary', 'Claude reads the code\'s colors, type, spacing and components into DESIGN.md'),
         JC.btn('Catalog or my own file…', () => { d.close(); JC.post('designPick'); }, 'ghost', 'Pick a design from VoltAgent/awesome-design-md, or use a file you have'),
-        has ? JC.btn('Show as artifact', () => { d.close(); JC.post('designArtifact'); }, 'ghost', 'A claude.ai page showing the palette, type and components; listed under ⧉ Artifacts and updated in place') : '',
         has ? JC.btn('Open', () => { d.close(); JC.post('openJustcodeFile', { file: 'design/DESIGN.md' }); }, 'ghost') : '',
         has ? JC.btn('Remove', () => { d.close(); JC.post('designRemove'); }, 'ghost') : ''),
       has ? JC.h('div', { class: 'note' }, JC.h('b', {}, 'Current: '), 'DESIGN.md in .justcode/design') : '',
-      fixSection());
-    function fixSection() {
-      const designs = (JC.S.sources || []).filter(s => s.copy || s.kind === 'folder');
-      const ck = JC.S.designCheck, busy = JC.S.designStatus;
-      const picked = new Set();
-      const screens = JC.S.designScreens || [];
-      return JC.h('div', {},
-        JC.h('h4', {}, 'Fix to match a design'),
-        JC.h('p', { class: 'muted' }, designs.length
-          ? 'Compares the app\'s styles with the design (tokens and component classes), with no AI. Claude sets it up once (screens of the design and how to open them in the app); after that each check is free. Nothing is fixed until you add a task.'
-          : 'Add the design under 📎 Sources and press Save copy, then fix the app to match it here.'),
-        designs.length ? JC.h('div', { class: 'acts row' }, designs.map(s => JC.btn(`${ck ? 'Check' : 'Fix to match'} ${JC.srcLabel(s)}`, () => { d.close(); JC.post('fixDesign', { source: s.id }); }, 'ghost', s.ref)),
-          busy ? JC.h('span', { class: 'muted' }, `📐 Checking · ${busy}`) : '') : '',
-        ck ? JC.h('div', { class: 'note' }, JC.h('b', {}, 'Last check: '), ck.n ? `${ck.n} style difference${ck.n === 1 ? '' : 's'} on ${ck.screens} screens` : `the styles match on ${ck.screens} screens`, ` · ${new Date(ck.at).toLocaleString()}`) : '',
-        ck ? JC.h('div', { class: 'acts row' },
-          JC.btn('Open report', () => JC.post('openJustcodeFile', { file: 'design/style-check.md' }), 'ghost', 'style-check.md: every token and class that differs'),
-          JC.S.designCompare && !JC.REMOTE ? JC.btn('Open comparison', () => JC.post('designCompare'), 'ghost', 'Every screen: design and app side by side, in your browser') : '',
-          ck.n ? JC.btn('Fix the styles', () => { d.close(); JC.post('designFixTask'); }, '', 'One quick task copies the design\'s tokens and class styles into the shared stylesheet (no AI review), then checks once') : '') : '',
-        ck && screens.length ? JC.h('details', {}, JC.h('summary', {}, 'Screens that still look different'),
-          JC.h('p', { class: 'muted' }, 'Look at them in the comparison, tick the ones to fix. One quick task per 5 screens; each looks once at the end.'),
-          JC.h('div', { class: 'designpick' }, screens.map(x => JC.h('label', {}, JC.h('input', { type: 'checkbox', onchange: e => e.target.checked ? picked.add(x.id) : picked.delete(x.id) }), ` ${x.title || x.id}`))),
-          JC.btn('Add tasks for ticked screens', () => { if (!picked.size) return; d.close(); JC.post('designScreenTasks', { ids: [...picked] }); }, 'ghost')) : '');
-    }
+      JC.h('p', { class: 'muted small' }, 'To build from a design, paste its claude.ai link (or screenshots) in a task or plan: JustCode saves a copy and one task builds every screen.'));
   }
 
   function guide() {
@@ -528,7 +440,7 @@
       sec(6, 'Run a whole list', '▶ Run all runs every To do task in board order (drag cards to reorder), one at a time by default so each builds on the last merged one. Turn on automatic merging and a sprint runs unattended.'),
       sec(7, 'Continue on your phone', '📱 Continue on phone (in a task) moves its session to Claude Code Remote Control: open the Claude app or claude.ai/code to watch, answer and steer it. Close its terminal to bring the task back to the board. Needs a Claude account login.'),
       sec(8, 'More (⋯)', 'The ⋯ button next to Run all opens the agent map (every Claude session and reviewer at work), the report (tokens and rounds per task), the project history and archived tasks. Notifications appear only when something needs you or is ready to merge; everything else is in the JustCode output log.'),
-      sec(9, 'Sources and artifacts', 'Add specs, designs, docs and links under 📎 Sources, or attach files to one task. Each task gets a brief (task + sources), Claude writes a handoff (what changed, how it verified it), and the reviewer reads both instead of re-exploring. Merged tasks add a line to the project history. Open them under Details.'),
+      sec(9, 'Sources and artifacts', 'Attach specs, designs and docs to a task, or paste a claude.ai link in a task or plan: JustCode saves a copy for Claude to read. Each task gets a brief (task + sources), Claude writes a handoff (what changed, how it verified it), and the reviewer reads both instead of re-exploring. Merged tasks add a line to the project history. Open them under Details.'),
       sec(10, 'Spending fewer tokens', 'Tasks load only the project\'s Claude setup, share a cached system prompt, and keep command output short. Reviews fit the change (docs: none, small: lighter model) and continue their own session for follow-ups. Long fix rounds restart from the artifacts. Each card shows its tokens; Details splits build and review.'),
       sec(11, 'Good to know', JC.h('ul', {},
         JC.h('li', {}, 'Closing the board never stops work. Closing VS Code pauses it; tasks that were mid-step continue when VS Code opens again.'),
@@ -539,7 +451,7 @@
   }
 
 
-  Object.assign(window.JC, { historyDialog, drawHistory, setHistory, setSessionLog, agentDetail, openAgent, agentTree, agentMap, toast, bridged, dialog, newSprint, openPlanner, planDialog, moreMenu, settings, setupDialog, pairingDialog, report, sourcesDialog, phoneSection, policySection, artifactsDialog, appDialog, cleanupDialog, designDialog, guide });
+  Object.assign(window.JC, { historyDialog, drawHistory, setHistory, setSessionLog, agentDetail, openAgent, agentTree, agentMap, toast, bridged, dialog, newSprint, openPlanner, planDialog, moreMenu, settings, setupDialog, pairingDialog, report, phoneSection, policySection, appDialog, cleanupDialog, designDialog, guide });
 })();
 
 // ⚙ Policy budgets: the input says it saved, and how many stopped tasks the new budget let go on.

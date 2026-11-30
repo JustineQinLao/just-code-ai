@@ -2,11 +2,10 @@
 // shares its helpers and state through window.JC; this file hands the box's state and helpers back on the same object.
 (() => {
   'use strict';
-  const JC = window.JC, { h, $, btn, post, MODES, sprintSrcs, srcLabel } = JC;
+  const JC = window.JC, { h, $, btn, post, MODES } = JC;
   let more = true;                         // new-task details open
   let images = [];                         // pasted screenshots for the new task
   let files = [];                          // files attached to the new task
-  let srcOff = new Set();                  // project sources unticked for the new task
 
   function toggleMore(on = !more) { more = on; $('#more').hidden = !more; }
 
@@ -128,11 +127,9 @@
     const sprint = $('#sprintSel').value;
     const done = $('#done').value.split('\n').map(x => x.trim().replace(/^[-*]\s*/, '')).filter(Boolean);
     const description = [$('#desc').value.trim(), done.length ? `Done when:\n${done.map(d => `- ${d}`).join('\n')}` : ''].filter(Boolean).join('\n');
-    // "make an artifact…", "artifact of the API": the result is a published page, not a code change.
-    const output = $('#output').value;   // '' = automatic: the host decides from the text (resolveOutput)
-    post('addTask', { title, description, output, agent: $('#agent').value, mode: $('#mode').value, where: $('#where').value,
-      sprintId: sprint || undefined, images, files, sources: sprintSrcs(sprint).map(s => s.id).filter(id => !srcOff.has(id)), start, ...(quick ? { quick: true } : {}) });
-    $('#title').value = ''; $('#desc').value = ''; $('#done').value = ''; $('#output').value = ''; images = []; files = []; srcOff = new Set(); drawImages(); drawFiles(); renderAddOptions();
+    post('addTask', { title, description, agent: $('#agent').value, mode: $('#mode').value, where: $('#where').value,
+      sprintId: sprint || undefined, images, files, start, ...(quick ? { quick: true } : {}) });
+    $('#title').value = ''; $('#desc').value = ''; $('#done').value = ''; images = []; files = []; drawImages(); drawFiles(); renderAddOptions();
   }
 
   function renderAddOptions() {
@@ -144,10 +141,6 @@
     const sp = $('#sprintSel'), sc = sp.value, active = JC.S.board.sprints.find(s => s.active && !s.closed);
     sp.replaceChildren(h('option', { value: '' }, 'Backlog'), ...JC.S.board.sprints.filter(s => !s.closed).map(s => h('option', { value: s.id }, s.name)));
     sp.value = sc && JC.S.board.sprints.some(s => s.id === sc) ? sc : (JC.view !== 'all' && JC.view !== 'backlog' ? JC.view : active?.id ?? '');
-    sp.onchange = () => { srcOff = new Set(); renderAddOptions(); };
-    const srcs = sprintSrcs(sp.value);
-    $('#srcpick').replaceChildren(...(srcs.length ? [h('span', { class: 'muted small' }, 'Based on:')] : []), ...srcs.map(s => h('label', { class: 'chip', title: s.note || s.ref },
-      h('input', { type: 'checkbox', checked: !srcOff.has(s.id), onchange: e => { e.target.checked ? srcOff.delete(s.id) : srcOff.add(s.id); } }), ' ', srcLabel(s))));
     $('#skills').replaceChildren(...(JC.S.skills.length ? [h('span', { class: 'muted small', title: 'Skills this task can use. Your personal skills appear when "Your personal Claude setup in tasks" is on (⚙).' }, 'Skills:')] : []),
       ...JC.S.skills.map(({ name: n, description: d }) => h('span', { class: 'chip', title: `${d || 'No description'}\n\nClick to use it in this task.`, onclick: () => {
         const t = $('#title'); if (!t.value.trim()) t.value = `/${n}`; else $('#desc').value += `${$('#desc').value ? '\n' : ''}/${n}`;
@@ -172,12 +165,8 @@
     h('div', { id: 'more', class: 'details' },
       h('label', {}, 'Done when (the reviewer checks each line)',
         h('textarea', { id: 'done', rows: 3, placeholder: 'One check per line, e.g.\nthe toggle persists after a reload\nnpm test passes' })),
-      h('label', { title: 'Code change: Claude edits the project. Artifact page: Claude designs one web page (with the frontend-design skill) and JustCode publishes it to claude.ai and puts the link on the card.' }, 'Result',
-        h('select', { id: 'output' }, h('option', { value: '' }, 'Automatic'), h('option', { value: 'code' }, 'Code change'), h('option', { value: 'artifact' }, 'Artifact page (link)')),
-        h('span', { class: 'small' }, '“mockup”, “prototype”, “landing page” become a page with a link.')),
       h('label', { title: 'Project folder: the project\'s one Claude, on your current branch (cheapest). Isolated: its own branch, copy and Claude, reviewed and merged (costly).' }, 'Runs in',
-        h('select', { id: 'where' }, h('option', { value: 'direct' }, 'Project folder (default)'), h('option', { value: 'branch' }, 'Isolated (costly: own branch, own Claude, reviewed)')),
-        h('span', { class: 'small' }, h('span', { id: 'srcpick', class: 'chips' }))),
+        h('select', { id: 'where' }, h('option', { value: 'direct' }, 'Project folder (default)'), h('option', { value: 'branch' }, 'Isolated (costly: own branch, own Claude, reviewed)'))),
       h('details', { class: 'adv wide' }, h('summary', {}, 'More options'),
         complete(h('textarea', { id: 'desc', rows: 2, placeholder: 'Goal and details. / skills · @ files · paste screenshots', onpaste: pasteImages })),
         h('div', { id: 'imgs', class: 'imgs' }),
@@ -193,7 +182,6 @@
     get more() { return more; }, set more(v) { more = v; },
     get images() { return images; }, set images(v) { images = v; },
     get files() { return files; }, set files(v) { files = v; },
-    get srcOff() { return srcOff; }, set srcOff(v) { srcOff = v; },
     get acData() { return acData; }, set acData(v) { acData = v; },
     get acLoaded() { return acLoaded; }, set acLoaded(v) { acLoaded = v; },
     get acField() { return acField; }, set acField(v) { acField = v; },

@@ -6,10 +6,7 @@ import { randomUUID, createHash } from 'crypto';
 import { EventEmitter } from 'events';
 import { Store, Task } from './store';
 import * as g from './git';
-import { setupSkillBody, fixDesignSteps } from './skill';
-import * as DC from './designcapture';
-import * as DF from './designfix';
-import * as S from './stylecheck';
+import { setupSkillBody } from './skill';
 import * as App from './app';
 import { Session, Answer, Ask, AgentNode, TurnEnd, RunState } from './session';
 import * as R from './registry';
@@ -19,7 +16,7 @@ import { loadPolicy, violations, toolArg } from './policy';
 import { trackIssues, openIssues, acceptedIssues, roundLimit } from './issues';
 import { transcript } from './claude';
 import { taskText, PlanWhere } from './claude';
-import { carryOver, discoverAgents, reviewPrompt, runReview, sessionExists, sessionSize, taskPrompt, adb, userAllowRules, addUsage, Usage, PLANNER_APPEND, plannerFirst, planMessage, parseProposals, RefineResult, artifactBrief, installedPlugin, webOptions } from './claude';
+import { carryOver, discoverAgents, reviewPrompt, runReview, sessionExists, sessionSize, taskPrompt, adb, userAllowRules, addUsage, Usage, PLANNER_APPEND, plannerFirst, planMessage, parseProposals, RefineResult, installedPlugin, webOptions } from './claude';
 import * as A from './artifacts';
 import { ensurePlugin, pluginDir } from './plugin';
 import * as C from './checks';
@@ -201,94 +198,6 @@ export const plannerMethods = {
     const parts = [added && `added ${added}`, edited && `updated ${edited}`, removed && `removed ${removed}`, reopened && `${reopened} done back to To do`, sent && `sent the change to ${sent} started`].filter(Boolean);
     this.plannerNote = parts.length ? `Applied: ${parts.join(', ')} task${n === 1 ? '' : 's'}. Keep chatting to add or change more.` : 'No tasks changed.';
     this.changed();
-  },
-
-  // The 🎨 Fix to match task's first message: its design source (the task's one source) and the steps.
-  fixDesignPrompt(this: Runner, t: Task) {
-    const src = A.loadSources(this.root).find(s => t.sources?.includes(s.id));
-    if (!src) return 'The design source for this task is gone. Say so in one line and stop.';
-    const copy = A.hasCopy(this.root, src) ? A.sourceCopy(this.root, src.id) : src.kind === 'url' ? undefined : src.ref;
-    if (!copy) return `The design ${src.ref} has no saved copy. Say in one line that the user must press Save copy on it under 📎 Sources, then stop.`;
-    return `# Fix the UI to match the design\n\n${fixDesignSteps(copy, src.ref, this.root, this.d.cli || undefined, DC.screensOf(copy))}`;
-  },
-
-  // The setup task (Claude, once) made the design reference and app-jobs.json: check it is complete, then run the
-  // style check (no Claude). It adds no fix task by itself: you add the one fix task, or screen tasks, from 🎨 Design.
-  designSetupDone(this: Runner, id: string) {
-    const setup = this.store.task(id), src = A.loadSources(this.root).find(s => setup?.sources?.includes(s.id));
-    const copy = src && (A.hasCopy(this.root, src) ? A.sourceCopy(this.root, src.id) : src.kind === 'folder' ? src.ref : undefined);
-    const unfinished = (why: string) => {
-      this.store.updateTask(id, { status: 'review', error: `The setup stopped before finishing: ${why} Press Follow-up task ("finish the setup: run design-capture again in the foreground, it resumes"), or run Fix to match again.` });
-      this.d.notify('error', `Fix to match: the setup stopped before finishing: ${why}`, id);
-      return false;
-    };
-    if (!copy || !src) { this.d.notify('info', 'Fix to match: the design source is gone. See the task card.', id); return false; }
-    const bad = A.screenShotProblems(copy);
-    if (bad.length) return unfinished(`the design reference is not complete (${bad.length} problem${bad.length === 1 ? '' : 's'}: ${bad.slice(0, 3).join('; ')}).`);
-    if (!fs.existsSync(path.join(this.root, '.justcode', 'design', 'app-jobs.json'))) return unfinished('there is no .justcode/design/app-jobs.json.');
-    DF.save(this.root, { sourceId: src.id, copy, round: 1 });
-    void this.designCheck(false);
-    return true;
-  },
-
-  // Ready for the style check without Claude: a complete design reference and the app's jobs.
-  designReady(this: Runner, copy: string) {
-    return A.screenShotCount(copy) > 0 && !A.screenShotProblems(copy).length && fs.existsSync(path.join(this.root, '.justcode', 'design', 'app-jobs.json'));
-  },
-
-  // 🎨 Design → Check again (and after the setup): shoot the app's screens, compare styles, write the report and the
-  // comparison. No Claude, no tasks. The board shows its progress (designStatus).
-  async designCheck(this: Runner, manual: boolean, progress: (line: string) => void = () => undefined) {
-    if (this.designStatus) { if (manual) this.d.notify('info', 'Fix to match is already checking.'); return; }
-    const st = DF.load(this.root);
-    if (!st) { this.d.notify('warn', 'Fix to match: run it once from 🎨 Design first.'); return; }
-    let last = 0;
-    const show = (line: string) => { progress(line); this.designStatus = line.replace(/^App: (\d+\/\d+).*/, 'App $1'); if (Date.now() - last > 1000) { last = Date.now(); this.changed(); } };
-    this.designStatus = 'starting…'; this.changed();
-    try {
-      if (!await App.current(this.root, 'Fix to match: style check')) { this.d.notify('error', 'Fix to match: the app is not running. Start it with ▶ App, then press Check again.'); return; }
-      const { report } = await S.runStyleCheck(this.root, st.copy, { progress: show });
-      const n = S.reportCount(report);
-      this.d.notify('info', n ? `Style check: ${n} style difference${n === 1 ? '' : 's'} on ${report.screens} screens (no AI). 🎨 Design → Fix the styles adds one task for them; Open comparison shows every screen side by side.` : `Style check: the styles match the design on ${report.screens} screens. Open comparison under 🎨 Design to look at each screen.`);
-    } catch (e: any) { this.d.notify('error', `Fix to match: ${e.message}`); }
-    finally { this.designStatus = undefined; this.changed(); }
-  },
-
-  // 🎨 Design → Fix the styles: ONE quick task (in your workspace, no checks or AI review; Finish commits it) from the
-  // style check. Started at once: you pressed it.
-  designFixTask(this: Runner) {
-    const st = DF.load(this.root), report = S.loadReport(this.root);
-    if (!st || !report || !S.reportCount(report)) { this.d.notify('info', 'Fix to match: no style differences to fix. Press Check again first.'); return; }
-    const design = path.join(this.root, '.justcode', 'design');
-    const css = fs.readdirSync(design).filter(f => /^design-\d+\.css$/.test(f)).map(f => path.join(design, f));
-    const t = this.store.addTask({ title: 'Match the design\'s styles', description: S.fixTaskText(report, { report: S.reportFile(this.root, 'md'), css }, this.d.cli || '<JustCode cli.js>', this.root),
-      mode: this.defaultMode, where: 'direct', quick: true, designFix: 1 });
-    void this.run(t.id);
-    return t.id;
-  },
-
-  // 🎨 Design → screens you ticked: one quick task per up to 5 screens, each told to look once at the end.
-  designScreenTasks(this: Runner, ids: string[]) {
-    const st = DF.load(this.root);
-    if (!st || !ids.length) return [];
-    const ref = DC.screensOf(st.copy);
-    let info: { id: string; title?: string; url?: string }[] = [];
-    try { info = JSON.parse(fs.readFileSync(path.join(ref, 'screens.json'), 'utf8')).screens ?? []; } catch { /* titles are a nicety */ }
-    const out: string[] = [];
-    for (let i = 0; i < ids.length; i += 5) {
-      const part = ids.slice(i, i + 5), name = (id: string) => info.find(s => s.id === id)?.title ?? id;
-      const files = part.flatMap(id => fs.readdirSync(ref).filter(f => f.startsWith(`${id}-`) && /-\d{3,4}\.(html|png)$/.test(f) || f.startsWith(`${id}~`) && /\.html$/.test(f)).map(f => path.join(ref, f)));
-      const t = this.store.addTask({ title: `Match the design: ${part.map(name).join(', ')}`.slice(0, 90),
-        description: [`Goal: Make ${part.map(id => `${id}${info.find(s => s.id === id)?.url ? ` (${info.find(s => s.id === id)!.url})` : ''}`).join(', ')} look like the design: layout, order, spacing and the parts it shows. Use the app's shared classes; keep the app's own data and behaviour.`,
-          `Files: ${files.join(', ')}`,
-          'Steps:', '- Read the design .html of each screen (its structure and classes) and change the app\'s page to match it.',
-          '- At the end take ONE screenshot of each screen at 390 wide and compare it with the design .png by eye; fix what is clearly different, then stop. No other screenshots, no measuring tools.',
-          'Done when:', '- each screen shows the same parts in the same order as the design', '- the build passes'].join('\n'),
-        mode: this.defaultMode, where: 'direct', quick: true, designFix: 1 });
-      out.push(t.id);
-    }
-    this.runAll(out);
-    return out;
   },
 
   // "Sprint 2: Search" → the open sprint named "Sprint 2", created with goal "Search" when there is none.

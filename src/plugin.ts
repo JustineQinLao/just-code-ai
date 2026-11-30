@@ -23,6 +23,7 @@ export function writePlugin(root: string, version = '1.0.0'): { written: string[
     [path.join('agents', 'implementer.md'), implementerAgent()],
   ];
   const written: string[] = [], kept: string[] = [];
+  fs.rmSync(path.join(dir, 'skills', 'fix-design'), { recursive: true, force: true });   // the Fix to match skill is gone
   for (const [rel, text] of files) {
     const file = path.join(dir, rel);
     let same = false;

@@ -1,9 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { screensOf, loadStates, mergedScreens } from './designcapture';
 import { Task } from './store';
 import * as R from './registry';
-import { SHOT_VERSION, arg } from './skill';
 
 // Artifacts are the basis of every task: small written files each step reads instead of re-exploring the code or
 // carrying a long history. All live under the project's .justcode/ (outside git):
@@ -54,7 +52,6 @@ const jc = (root: string, ...p: string[]) => path.join(root, '.justcode', ...p);
 export const taskDir = (root: string, id: string) => jc(root, 'tasks', id);
 export const briefFile = (root: string, id: string) => path.join(taskDir(root, id), 'brief.md');
 export const handoffFile = (root: string, id: string) => path.join(taskDir(root, id), 'handoff.md');
-export const artifactFile = (root: string, id: string) => path.join(taskDir(root, id), 'artifact.html');
 export const shotsDir = (root: string, id: string) => path.join(taskDir(root, id), 'shots');
 export const reviewFile = (root: string, id: string) => path.join(taskDir(root, id), 'review.md');
 export const checksLog = (root: string, id: string) => path.join(taskDir(root, id), 'checks.log');
@@ -83,11 +80,10 @@ export const designMdFile = (root: string) => jc(root, 'design', 'DESIGN.md');
 // Points a session at the project description JustCode's setup skill wrote, when there is one.
 export const projectSection = (root: string) => fs.existsSync(projectFile(root)) ? `## Project\nRead ${projectFile(root)} first.` : '';
 
-// UI-ish work (or an artifact page) follows the project's DESIGN.md when one exists.
+// UI-ish work follows the project's DESIGN.md when one exists.
 const UI_WORDS = /\b(ui|ux|frontend|front-end|css|html|page|screen|layout|landing|dashboard|button|modal|dialog|form|component|style|styling|theme|navbar|sidebar|webview|responsive|visual)s?\b/i;
-// A design screen file a task must match: a design reference (.justcode/design/ref, 🎨 Fix to match; screens/ in older
-// copies) or a canvas's project/ files.
-export const DESIGN_FILE = /\.justcode[\\/](?:sources[\\/][^\s,]+[\\/](?:screens[\\/][^\s,]+\.(?:png|html|css|json)|project[\\/][^\s,]+\.dc\.html)|design[\\/]ref[\\/][^\s,]+\.(?:png|html|css|json))/;
+// A design screen file a task must match: a saved design copy's screen (a canvas's project/ files, screens/ in older copies).
+export const DESIGN_FILE = /\.justcode[\\/]sources[\\/][^\s,]+[\\/](?:screens[\\/][^\s,]+\.(?:png|html|css|json)|project[\\/][^\s,]+\.dc\.html)/;
 // Does the project have UI code (tracked web/app screen files)? Decided once per project, so the project session's
 // tools (Playwright) never change between messages. Cached per root.
 const uiProjects = new Map<string, boolean>();
@@ -99,7 +95,7 @@ export function isUiProject(root: string) {
   uiProjects.set(root, ui);
   return ui;
 }
-export const isUiTask = (t: Task) => t.output === 'artifact' || t.init === 'fixdesign' || !!t.designFix || UI_WORDS.test(`${t.title}\n${t.description ?? ''}`) || DESIGN_FILE.test(t.description ?? '');
+export const isUiTask = (t: Task) => UI_WORDS.test(`${t.title}\n${t.description ?? ''}`) || DESIGN_FILE.test(t.description ?? '');
 const designSection = (root: string, t: Task) => isUiTask(t) && fs.existsSync(designMdFile(root))
   ? `## Design system\nFollow ${designMdFile(root)} as the style spec (colors, type, spacing, components) for any UI you build or change.` : '';
 
@@ -136,27 +132,13 @@ export const linkedSources = (all: Source[], text: string) => {
 };
 
 // The source's location as Claude can open it: project files by their path in the task's copy, outside files absolute.
-function where(root: string, s: Source, cli?: string) {
+function where(root: string, s: Source) {
   if (hasCopy(root, s)) {
-    const dir = sourceCopy(root, s.id), canvas = path.join(dir, 'project', 'canvas.json'), scr = screensOf(dir);
-    if (fs.existsSync(path.join(scr, 'screens.json')))
-      return `${dir}/ (saved copy of the design ${s.ref}; that link needs a claude.ai sign-in, so use this folder). ` +
-        `Its reference, made by 🎨 Fix to match, is ${scr}/: screens.json lists every screen per width: its .css (the design's own CSS rules for that screen: copy these values, never estimate them from the image), ` +
-        `its .html (the markup: same structure, order and copy), its .json (measured fonts, sizes, colors and boxes), its PNG (only for a look), and the app URL that gives the same state. ` +
-        `Every state that clicks open (a modal and its steps, a panel, a picked option, a menu or sheet: up to 3 clicks deep) has its own files, named <screen>~<label>[~<label>…]-<width>; ` +
-        `states.json lists each with its steps (the labels to click, and the values typed into fields first), plus the other behaviours (toast: a short message; go: it leads to another screen). ` +
-        `Build those states and behaviours too, with the same control and field labels, so the same clicks reach them in the app. ` +
-        `Build the screens your task covers from that code; only the data comes from the app. ` +
-        `The app running at the project's link serves the project folder, not your task folder: to measure your change, start your folder's frontend detached on a free port (pointing at the running backend), and stop it after. ` +
-        `Sign-in per role is already written: copy the "setup" of the matching group in ${jc(root, 'design', 'app-jobs.json')} (change only the app address to yours). ` +
-        `Then check them in ONE command: write a jobs file in the Screenshots folder ` +
-        `({"groups": [{"setup": "<async (page) => {...} signing in as the screen's role>", "shots": [{"url": "<app url of the state>", "width": 390, "png": "<Screenshots folder>/<name>.png", "json": "<Screenshots folder>/<name>.json"}]}]}, ` +
-        `one shot per screen and width, <name> = the design file's name, e.g. c-login-390, and "states": "${scr}/states.json" in the group so each state is shot too, by clicking its label), run node ${arg(cli ?? '<cli.js>')} design-capture <jobs file> (Bash, timeout 600000), ` +
-        `then node ${arg(cli ?? '<cli.js>')} design-diff --all ${scr} <Screenshots folder> <Screenshots folder> --sample ${arg(jc(root, 'design', 'sample.json'))}. Fix what the <name>.diff.txt files report until only sample data differs. Each starts with the share of pixels that differ; <name>.diff.png shows where in red: look at it for what numbers cannot say (an icon, an order, a missing block). Never redefine a design class in a page or component: fix it once in the shared styles.`;
-    return fs.existsSync(canvas)
-      ? `${dir}/ (saved copy of the design canvas ${s.ref}; that link needs a claude.ai sign-in, so use this folder). ` +
-        `project/canvas.json lists every screen (boards: file name and title); each project/<name>.dc.html is that screen's exact markup, copy and classes, styled by the .css files beside it. ` +
-        `Read the screens your task covers and build them to match: same sections, labels, order, colors, type and spacing; only the data comes from the app`
+    const dir = sourceCopy(root, s.id);
+    return fs.existsSync(path.join(dir, 'project', 'canvas.json'))
+      ? `${dir}/ (saved copy of the design ${s.ref}; that link needs a claude.ai sign-in, so use this folder). ` +
+        `project/canvas.json lists every screen; each project/<name>.dc.html is that screen's markup, copy and classes, styled by the .css files beside it. ` +
+        'Build every screen in this task and compare each with the design by screenshot'
       : `${dir}/ (saved copy of ${s.ref}; that link needs a claude.ai sign-in, so read the files here, and open index.html in a browser to see it)`;
   }
   if (s.kind === 'url') return s.ref;
@@ -185,14 +167,14 @@ export function artifactsSection(root: string, sources: Source[], taskTitle: (id
   return lines.length ? `## Project artifacts (published or used before; update one rather than recreate it)\n${lines.join('\n')}` : '';
 }
 
-export function writeBrief(root: string, t: Task, sources: Source[], taskTitle?: (id: string) => string | undefined, cli?: string) {
+export function writeBrief(root: string, t: Task, sources: Source[], taskTitle?: (id: string) => string | undefined) {
   const picked = t.sources ? sources.filter(s => t.sources!.includes(s.id)) : sources;
   const files = t.files ?? [];
   const text = [
     `# ${t.title}`,
     t.description?.trim() && t.description.trim() !== t.title.trim() ? t.description.trim() : '',
     picked.length || files.length || t.images?.length ? '## Sources (the basis for this task; open only what you need)' : '',
-    ...picked.map(s => `- ${where(root, s, cli)}${s.note ? ` — ${s.note}` : ''}`),
+    ...picked.map(s => `- ${where(root, s)}${s.note ? ` — ${s.note}` : ''}`),
     ...files.map(f => `- ${/^\.justcode[\\/]/.test(f) ? path.join(root, f) : f}`), // the task's folder has no .justcode
     ...(t.images ?? []).map(f => `- ${f} (screenshot: read it first)`),
     `## Screenshots go to\n${shotsDir(root, t.id)} (any screenshot or design copy goes here, never in the repo).${isUiTask(t) ? ` Take screenshots only with the Playwright MCP browser_take_screenshot tool (headless), filename always an absolute path in that folder.` : ''}`,
@@ -281,28 +263,3 @@ export function pngSize(file: string) {
     return b.toString('ascii', 12, 16) === 'IHDR' ? { w: b.readUInt32BE(16), h: b.readUInt32BE(20) } : undefined;
   } catch { return undefined; }
 }
-
-// Checks a design's reference (screensOf) made by 🎨 Fix to match: the recipe version, and each PNG exactly its width wide and
-// tall enough to be a whole screen. Returns what is wrong (empty when all is well).
-export function screenShotProblems(copy: string) {
-  let j: any;
-  try { j = JSON.parse(fs.readFileSync(path.join(screensOf(copy), 'screens.json'), 'utf8')); } catch { return [`${screensOf(copy)}/screens.json is missing or not JSON`]; }
-  const out: string[] = [];
-  if (j.capture !== SHOT_VERSION) out.push(`screens.json was not made with the current screenshot recipe (capture ${SHOT_VERSION})`);
-  // Gallery screens merged into a state of another screen have no images of their own, by design.
-  const merged = mergedScreens(loadStates(path.join(screensOf(copy), 'states.json')));
-  for (const sc of Array.isArray(j.screens) ? j.screens : []) for (const [w, f] of Object.entries(sc?.png ?? {})) {
-    if (merged.has(`${sc.id}-${w}`)) continue;
-    const z = typeof f === 'string' ? pngSize(f) : undefined;
-    if (!z) out.push(`${sc.id}: ${w} image missing`);
-    else if (z.w !== Number(w) || z.h < 600) out.push(`${path.basename(f as string)}: ${z.w}×${z.h}, expected ${w} wide and at least 600 high`);
-  }
-  return out;
-}
-
-// How many design screenshots screens.json lists (screens × widths), and how many screens the audit compared (.diff.txt).
-export function screenShotCount(copy: string) {
-  const merged = mergedScreens(loadStates(path.join(screensOf(copy), 'states.json')));
-  try { return (JSON.parse(fs.readFileSync(path.join(screensOf(copy), 'screens.json'), 'utf8')).screens ?? []).reduce((n: number, s: any) => n + Object.keys(s?.png ?? {}).filter(w => !merged.has(`${s.id}-${w}`)).length, 0); } catch { return 0; }
-}
-export const auditDiffCount = (root: string) => { try { return fs.readdirSync(jc(root, 'design', 'audit')).filter(f => f.endsWith('.diff.txt')).length; } catch { return 0; } };

@@ -14,7 +14,7 @@ import { localHosts } from './localhosts';
 import { loadPolicy, violations, toolArg, stopsOthersContainers, backgroundDesignRun } from './policy';
 import { trackIssues, openIssues, acceptedIssues, roundLimit } from './issues';
 import { transcript } from './claude';
-import { carryOver, discoverAgents, reviewPrompt, runReview, sessionExists, sessionSize, taskPrompt, adb, userAllowRules, addUsage, Usage, PLANNER_APPEND, plannerFirst, parseProposals, RefineResult, artifactBrief, installedPlugin, webOptions } from './claude';
+import { carryOver, discoverAgents, reviewPrompt, runReview, sessionExists, sessionSize, taskPrompt, adb, userAllowRules, addUsage, Usage, PLANNER_APPEND, plannerFirst, parseProposals, RefineResult, installedPlugin, webOptions } from './claude';
 import * as A from './artifacts';
 import { ensurePlugin, pluginDir } from './plugin';
 import * as C from './checks';
@@ -160,19 +160,5 @@ export const guardMethods = {
 
   audit(this: Runner, event: Audit.AuditEvent, taskId?: string, detail?: string, actor: Audit.Actor = 'justcode') {
     Audit.log(this.root, { actor, event, taskId, sprintId: taskId ? this.store.task(taskId)?.sprintId : undefined, detail });
-  },
-
-  // The published artifact whose title the task's text names (longest title wins), if any.
-  publishedNamedIn(this: Runner, t: Task) {
-    const text = `${t.title}\n${t.description ?? ''}`.toLowerCase();
-    try {
-      return R.load(this.root).filter(e => e.kind === 'output' && e.title && e.title.length >= 3 && text.includes(e.title.toLowerCase()))
-        .sort((a, b) => b.title!.length - a.title!.length)[0];
-    } catch { return undefined; }
-  },
-
-  // The page file of the task that last published this artifact, as a starting point.
-  previousPage(this: Runner, e: R.ArtifactEntry) {
-    for (const id of [...e.taskIds].reverse()) { const f = A.artifactFile(this.root, id); if (fs.existsSync(f)) return f; }
   },
 };

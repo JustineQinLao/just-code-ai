@@ -9,7 +9,7 @@ import { Store, Task, resolveWhere } from './store';
 import { Runner, RunnerSettings } from './runner';
 import * as g from './git';
 import { pluginDir } from './plugin';
-import { transcript, agentLog, archivedLog, artifactUrlIn, claudeBin, claudeEnv, discoverAgents, discoverSkills, savedAgents, sessionLog, slashCommands } from './claude';
+import { transcript, agentLog, archivedLog, claudeBin, claudeEnv, discoverAgents, discoverSkills, savedAgents, sessionLog, slashCommands } from './claude';
 import { Limits } from './limits';
 import { checkHealth, checkSetup, installCommand, projectSetup, SetupState, pluginInstallCommands, playwrightCommand, SUPERPOWERS_FALLBACK } from './setup';
 import * as A from './artifacts';
@@ -28,7 +28,7 @@ import { startMobileServer, MobileServer } from './server';
 import { post } from './boardstate';
 import { hub } from './phonehost';
 import { handle } from './messages';
-import { publishArtifact, saveSourceCopies } from './artifact-terminal';
+import { saveSourceCopies } from './artifact-terminal';
 import { recheck } from './setupflow';
 
 // Shared host state and helpers: settings, projects and runners, the board's sinks, the panel, confirms, bypass-all.
@@ -142,7 +142,6 @@ export const runnerFor = (root: string) => {
       });
     },
     choose: async (text, ...buttons) => vscode.window.showWarningMessage(text, { modal: true }, ...buttons),
-    publish: id => publishArtifact(root, id),
     saveSources: text => saveSourceCopies(root, text),
   });
   r.onChange(push);

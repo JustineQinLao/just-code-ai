@@ -109,15 +109,6 @@ test('runner: accepting issues passes the review; a stuck task does not hold Run
   r.dispose();
 });
 
-import { resolveOutput } from '../store';
-test('output: automatic picks an artifact page for a mockup, the form can force either', () => {
-  assert.equal(resolveOutput('', 'create mockup redesign for this with good ui'), 'artifact');
-  assert.equal(resolveOutput(undefined, 'Wireframe the onboarding'), 'artifact');
-  assert.equal(resolveOutput('', 'Fix the retry bug'), undefined);
-  assert.equal(resolveOutput('code', 'mockup data for tests'), undefined);
-  assert.equal(resolveOutput('artifact', 'Q3 numbers'), 'artifact');
-});
-
 test('quick: done without checks or review; Finish commits, Close when nothing changed', () => {
   const settings = { review: { maxAttempts: 3, auto: true }, maxCheckRounds: 2 };
   const posts: any[] = [];

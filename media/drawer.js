@@ -290,10 +290,6 @@
           JC.h('ul', { class: 'checks' }, t.checks.results.map(r => JC.h('li', { class: r.ok ? 'ok' : r.preexisting ? 'pre' : 'bad' },
             JC.h('span', { class: 'dot' }, r.ok ? '✓' : r.preexisting ? '○' : '✗'), JC.h('code', {}, r.cmd), JC.h('span', { class: 'muted small' }, ` ${Math.round(r.ms / 1000)}s${r.preexisting ? ' · fails on the base branch too: ignored' : ''}${r.timedOut ? ' · timed out' : ''}`)))),
           JC.btn('Open log', () => JC.post('openArtifact', { id: t.id, which: 'checks' }), 'ghost')) : '',
-        t.output === 'artifact' ? JC.h('div', { class: 'row small' }, JC.h('b', {}, 'Artifact '), t.artifactUrl
-          ? [JC.h('a', { onclick: () => JC.post('openUrl', { url: t.artifactUrl }), title: 'Open in your browser' }, t.artifactUrl), JC.btn('Copy link', () => JC.post('copy', { text: t.artifactUrl }), 'ghost')]
-          : JC.h('span', { class: 'muted' }, t.publishing ? 'publishing…' : 'not published yet'),
-          t.status !== 'todo' ? JC.btn(t.artifactUrl ? 'Publish again' : 'Publish', () => JC.post('publishArtifact', { id: t.id }), 'ghost') : '') : '',
         t.files?.length ? JC.h('p', { class: 'small' }, 'Attached: ', t.files.map(JC.base).join(', ')) : '',
         (arts => arts.length ? JC.h('p', { class: 'small' }, 'Artifacts: ', ...arts.map((e, i) => [i ? ', ' : '', JC.h('a', { onclick: () => JC.post('openUrl', { url: e.url }), title: e.url }, `${e.title || e.url.replace(/^https?:\/\//, '')} (${e.kind === 'output' ? 'published' : 'used'})`)])) : '')((JC.S.registry || []).filter(e => e.taskIds.includes(t.id))),
         JC.h('details', { class: 'adv' }, JC.h('summary', {}, 'Files Claude wrote, logs and tokens'),

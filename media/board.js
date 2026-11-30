@@ -22,8 +22,7 @@
   const HEALTH = new Set(['board', 'policy', 'registry', 'worktrees', 'sources', 'transcripts']);   // checklist rows about the project's .justcode files
   let dragId;
   let initLater = saved.initLater || {};   // project root → the user chose "Not now" on the setup banner
-  let artSeen = saved.artSeen || 0;             // newest artifact change you have seen in the Artifacts dialog
-  const remember = () => vscode.setState({ view, open, initLater, artSeen });
+  const remember = () => vscode.setState({ view, open, initLater });
 
   // Is this project described for JustCode? Set up = .justcode/project.md exists.
   // `running` is the setup task while it works.
@@ -198,15 +197,12 @@
         h('option', { value: 'all', selected: view === 'all' }, 'All tasks'), h('option', { value: 'backlog', selected: view === 'backlog' }, 'Backlog'),
         ...S.board.sprints.filter(s => !s.closed).map(s => h('option', { value: s.id, selected: view === s.id }, `${s.name}${s.active ? ' ★' : ''}`))),
       btn('✦ Plan', () => S.planner ? JC.openPlanner() : JC.planDialog(editable.map(t => t.id), sprint), 'ghost', 'Plan new tasks or rework the To do list with Claude'),
-      (n => btn(`📎 Sources${n ? ` ${n}` : ''}`, () => JC.sourcesDialog(), 'ghost', sprint ? `Specs, designs, docs and links ${sprint.name} is built on` : 'Specs, designs, docs and links tasks are based on'))(sprint ? sprintSrcs(sprint.id).length : (S.sources || []).length),
-      btn(`⧉ Artifacts${(S.registry || []).some(e => (e.changedAt || 0) > artSeen) ? ' •' : ''}`, () => JC.artifactsDialog(), 'ghost', 'Every claude.ai artifact this project used or published'),
-      btn('🎨 Design', () => JC.designDialog(), 'ghost', 'The style spec UI and artifact tasks follow (.justcode/design/DESIGN.md)'),
+      btn('🎨 Design', () => JC.designDialog(), 'ghost', 'The style spec UI tasks follow (.justcode/design/DESIGN.md)'),
       h('div', { class: 'spacer' }),
       q.queued.length || q.blocker ? h('span', { class: 'queue' }, q.queued.length ? `${q.queued.length} queued` : '', q.blocker ? [' · next waits: ', h('a', { href: '#', title: 'Open this task', onclick: e => { e.preventDefault(); JC.openTask(q.blocker.id); } }, `“${q.blocker.title.slice(0, 40)}”`), ` ${q.blocker.why}`] : '',
         (n => q.queued.length && n.length ? [' · ', h('a', { href: '#', title: 'Run all goes on without these; open the first', onclick: e => { e.preventDefault(); JC.openTask(n[0].id); } }, `${n.length} need${n.length === 1 ? 's' : ''} you`)] : '')(tasks.filter(t => lane(t) === 'needs')),
         q.queued.length ? btn('Stop queue', () => post('cancelQueue'), 'ghost') : '') : '',
       showArchived ? btn('Showing archived ×', () => { showArchived = false; render(); }, 'ghost') : '',
-      S.designStatus ? btn(`📐 Style check · ${S.designStatus}`, () => JC.designDialog?.(), 'ghost app-building', 'Fix to match is shooting the app and comparing its styles with the design (no Claude). The result shows under 🎨 Design.') : '',
       !REMOTE ? btn('💬 Chat', () => post('openChat'), 'ghost', 'Talk to Claude in the project folder: no task, checks, review or merge') : '',
       !REMOTE ? (a => {
         const building = a.busy || a.state === 'building', stopped = !building && (a.state === 'stopped' || !a.state);
@@ -274,7 +270,7 @@
       h('div', { class: 'meta' },
         t.agent ? h('span', { class: 'tag' }, t.agent) : '',
         h('span', { class: `tag mode-${S.settings?.bypassAll ? 'bypassPermissions' : t.mode}` }, modeName(S.settings?.bypassAll ? 'bypassPermissions' : t.mode)),
-        t.output === 'artifact' ? h('span', { class: 'tag', title: 'Result: a page published as a claude.ai artifact' }, '⧉ artifact') : t.where === 'direct' ? h('span', { class: 'tag' }, 'workspace') : '',
+        t.where === 'direct' ? h('span', { class: 'tag' }, 'workspace') : '',
         t.images?.length ? h('span', { class: 'tag' }, `🖼 ${t.images.length}`) : '',
         t.status === 'todo' && (urls => (S.registry || []).some(e => (e.changedAt || 0) > (t.created || 0) && (e.taskIds.includes(t.id) || urls.includes(e.url))))(taskArtUrls(t)) ? h('span', { class: 'tag warn', title: 'A source artifact this task uses has new content: check the task still fits' }, 'design changed since this task was written') : '',
         t.agents?.length > 1 ? h('span', { class: 'tag' }, `${t.agents.length - 1} subagent${t.agents.length > 2 ? 's' : ''}`) : '',
@@ -366,7 +362,6 @@
     HEALTH,
     get dragId() { return dragId; }, set dragId(v) { dragId = v; },
     get initLater() { return initLater; }, set initLater(v) { initLater = v; },
-    get artSeen() { return artSeen; }, set artSeen(v) { artSeen = v; },
     remember,
     initState,
     h,
@@ -418,8 +413,6 @@
       if (view !== 'all' && view !== 'backlog' && !S.board?.sprints.some(s => s.id === view)) { view = 'all'; remember(); } // its sprint was deleted if (open && open !== '__planner' && !S.board?.tasks.some(t => t.id === open)) open = undefined;
       render();
       if ($('#dlg').open && $('#dlg').dataset.kind === 'setup') JC.setupDialog();
-      if ($('#dlg').open && $('#dlg').dataset.kind === 'sources') JC.sourcesDialog();
-      if ($('#dlg').open && $('#dlg').dataset.kind === 'artifacts') JC.artifactsDialog();
       if ($('#dlg').open && $('#dlg').dataset.kind === 'app') JC.appDialog();
     }
     else if (m.type === 'completions') JC.completions(m);
@@ -433,7 +426,6 @@
     else if (m.type === 'focus') JC.openTask(m.id);
     else if (m.type === 'openApp') JC.appDialog();
     else if (m.type === 'cleanup') JC.cleanupDialog(m);
-    else if (m.type === 'usedSource') { JC.srcOff.delete(m.sourceId); JC.renderAddOptions(); }
     else if (m.type === 'picked') JC.addPicked(m.files);
     else if (m.type === 'dialog') JC.bridged(m);
     else if (m.type === 'pairing') JC.pairingDialog(m);

@@ -60,7 +60,7 @@ const EXERCISE = `async () => {
     if (!document.querySelector('#drawer').innerText.includes('late activity marker')) errs.push('late activity not shown until clicked again');
     JC.closeTask();
   } catch (e) { errs.push('late activity: ' + e.message); }
-  for (const d of ['settings', 'sourcesDialog', 'artifactsDialog', 'report', 'guide', 'designDialog', 'moreMenu', 'agentMap', 'newSprint']) await run(d, () => { document.querySelector('#dlg').open && document.querySelector('#dlg').close(); return JC[d](); });
+  for (const d of ['settings', 'report', 'guide', 'designDialog', 'moreMenu', 'agentMap', 'newSprint']) await run(d, () => { document.querySelector('#dlg').open && document.querySelector('#dlg').close(); return JC[d](); });
   await run('history', () => { document.querySelector('#dlg').close(); JC.historyDialog(); window.postMessage({ type: 'history', items: [] }, '*'); });
   // A session opened from history shows its transcript when it arrives (not "Loading…" for ever).
   try {
@@ -137,7 +137,8 @@ const EXERCISE = `async () => {
   out.stuckText = [...document.querySelectorAll('article.card')].find(a => a.innerText.includes(stuck.title.slice(0, 20)))?.innerText.slice(0, 300);
   out.toolbarButtons = [...document.querySelectorAll('#toolbar button')].map(b => b.innerText).join(' | ');
   try { // toolbar order and the actions moved into ⋯ must stay reachable
-    const order = ['✦ Plan', '📎 Sources', '⧉ Artifacts', '🎨 Design', '▶ Run all'], got = out.toolbarButtons.split(' | ');
+    const order = ['✦ Plan', '🎨 Design', '▶ Run all'], got = out.toolbarButtons.split(' | ');
+    if (got.some(g => g.startsWith('📎 Sources') || g.startsWith('⧉ Artifacts'))) errs.push('toolbar still has Sources or Artifacts: ' + out.toolbarButtons);
     const idx = order.map(o => got.findIndex(g => g.startsWith(o)));
     if (idx.some((i, k) => i < 0 || (k && i < idx[k - 1]))) errs.push('toolbar order: ' + out.toolbarButtons);
     [...document.querySelectorAll('#toolbar button')].pop().click();
@@ -201,7 +202,7 @@ async function takeShots(json) {
         { kind: 'tool', text: 'Bash(ls -a | head -40; cat .env.example)' }, { kind: 'result', text: '.dockerignore' }, { kind: 'tool', text: 'Bash(grep -nE "change-me" .env)' }, { kind: 'result', text: '4:DJANGO_SECRET_KEY' },
         { kind: 'say', text: 'I added the missing variables to ~.env~. It is git-ignored, so none of this will be committed.\\n\\n- **~MAILPIT_UI_PORT=8029~**: ~docker-compose.yml~ uses it.\\n- **~DEMO_PASSWORD~**: the shared password for the seeded users.\\n\\nTo seed the users, run ~docker compose up -d~.'.replace(/~/g, String.fromCharCode(96)) },
         { kind: 'user', text: 'thanks, now seed it' }, { kind: 'tool', text: 'Bash(docker compose exec backend python manage.py seed_demo --reset)' }] }, '*'); await new Promise(r => setTimeout(r, 200)); JC.steps.c1 = JC.steps.c1 || null; JC.render()`],
-    ...[['settings', 'settings'], ['sources', 'sourcesDialog'], ['artifacts', 'artifactsDialog'], ['design', 'designDialog'], ['report', 'report'], ['history', 'historyDialog'], ['agentMap', 'agentMap'], ['newSprint', 'newSprint']].map(([n, fn]) => [n, `JC.${fn}()`])];
+    ...[['settings', 'settings'], ['design', 'designDialog'], ['report', 'report'], ['history', 'historyDialog'], ['agentMap', 'agentMap'], ['newSprint', 'newSprint']].map(([n, fn]) => [n, `JC.${fn}()`])];
   await tool('browser_resize', { width: 1280, height: 900 });
   for (const [name, open] of views) {
     const code = `async () => { const d = document.querySelector('#dlg'); if (d.open) d.close(); ${name.startsWith('task-') || name === 'planner' || name === 'chat' || name === 'board' ? '' : 'JC.closeTask && JC.closeTask();'} ${open}; if (${name === 'history'}) window.postMessage({ type: 'history', items: [] }, '*'); await new Promise(r => setTimeout(r, 300)); return 1; }`;

@@ -1,4 +1,3 @@
-import { screensOf } from './designcapture';
 import { mobileMessage, bypassGate, canEnableBypassAll, DialogHub, makePhoneBoard, confirmBypassFor, remoteConfirm, remoteInput, remotePaths, validLink } from './bridge';
 import * as vscode from 'vscode';
 import * as fs from 'fs';
@@ -10,7 +9,7 @@ import { Store, Task, resolveWhere } from './store';
 import { Runner, RunnerSettings } from './runner';
 import * as g from './git';
 import { pluginDir } from './plugin';
-import { transcript, agentLog, archivedLog, artifactUrlIn, claudeBin, claudeEnv, discoverAgents, discoverSkills, savedAgents, sessionLog, slashCommands } from './claude';
+import { transcript, agentLog, archivedLog, claudeBin, claudeEnv, discoverAgents, discoverSkills, savedAgents, sessionLog, slashCommands } from './claude';
 import { Limits } from './limits';
 import { checkHealth, checkSetup, installCommand, projectSetup, SetupState, pluginInstallCommands, playwrightCommand, SUPERPOWERS_FALLBACK } from './setup';
 import * as A from './artifacts';
@@ -27,57 +26,7 @@ import type * as http from 'http';
 import { startMobileServer, MobileServer } from './server';
 import { askingTerms, bin, out, push, q, runners, savingTerms, setting, st } from './host';
 
-// claude.ai artifacts through an interactive claude in a terminal: publishing pages, saving sources.
-
-// An artifact task's page goes to claude.ai through an interactive claude in a terminal: the Agent SDK, which runs
-// the board's sessions, cannot publish artifacts (code.claude.com/docs/en/artifacts#availability). JustCode reads
-// the link from that session's transcript, puts it on the card and closes the terminal. A later change republishes
-// to the same link.
-export const publishing = new Map<string, vscode.Terminal>();
-
-export function publishArtifact(root: string, id: string) {
-  const r = runners.get(root), t = r?.store.task(id), b = bin();
-  if (!r || !t || !b) return;
-  const file = A.artifactFile(root, id), key = `${root}\n${id}`;
-  if (publishing.has(key)) return;
-  if (!st.setup?.remote) {
-    r.store.updateTask(id, { publishing: undefined });
-    void vscode.window.showWarningMessage(`"${t.title}": the page is ready, but publishing an artifact needs Claude Code signed in with a Claude account (Pro, Max, Team or Enterprise), not an API key.`, 'Open the page')
-      .then(c => { if (c) void vscode.env.openExternal(vscode.Uri.file(file)); });
-    return;
-  }
-  const sid = randomUUID();
-  const prompt = t.artifactUrl
-    ? `Update the artifact ${t.artifactUrl} with the page in ${file}, published exactly as the file is (do not edit it). Reply with only the link.`
-    : `Publish ${file} as an artifact, exactly as the file is (do not edit it). Use its <title> as the title. Reply with only the link.`;
-  const term = vscode.window.createTerminal({ name: `⧉ ${t.title.slice(0, 40)}`, cwd: root, env: { CLAUDECODE: null, CLAUDE_CODE_ENTRYPOINT: null, ANTHROPIC_API_KEY: null } });
-  publishing.set(key, term);
-  term.sendText([b, '--session-id', sid, '--permission-mode', 'auto', prompt].map(q).join(' '));
-  term.show(true);
-  r.store.updateTask(id, { publishing: true });
-  const started = Date.now();
-  const done = (url?: string) => {
-    clearInterval(timer); sub.dispose(); publishing.delete(key);
-    r.store.updateTask(id, { publishing: undefined, ...(url ? { artifactUrl: url } : {}) });
-    if (url) try {
-      const html = fs.readFileSync(file, 'utf8');
-      R.link(root, url, id, t.sprintId, 'output');
-      r.audit('publish', id, url);
-      R.upsert(root, url, { title: R.titleOf(html), sha256: createHash('sha256').update(html).digest('hex') });
-    } catch { /* the registry is a convenience */ }
-    out.appendLine(`${new Date().toLocaleTimeString()} [${path.basename(root)}] info: ${url ? `Artifact for "${t.title}": ${url}` : `No artifact link for "${t.title}"`}`);
-    if (url) {
-      term.dispose();
-      if (setting<string>('notifications', 'actionable') !== 'off') void vscode.window.showInformationMessage(`Artifact ready: "${t.title}"`, 'Open artifact', 'Copy link')
-        .then(c => { if (c === 'Open artifact') void vscode.env.openExternal(vscode.Uri.parse(url)); else if (c === 'Copy link') void vscode.env.clipboard.writeText(url); });
-    } else void vscode.window.showWarningMessage(`"${t.title}": publishing did not return a link. See the ⧉ terminal for what happened, or press Publish again on the card.`);
-  };
-  const timer = setInterval(() => {
-    const url = artifactUrlIn(root, sid);
-    if (url) done(url); else if (Date.now() - started > 5 * 60_000) done();
-  }, 2000);
-  const sub = vscode.window.onDidCloseTerminal(c => { if (c === term) done(artifactUrlIn(root, sid)); });
-}
+// claude.ai artifact sources, saved through an interactive claude in a terminal.
 
 // A claude.ai artifact source is saved as a local file: only the interactive CLI, signed in to claude.ai, can read
 // an artifact (the Agent SDK that runs tasks can't, and a plain fetch gets only its title).
@@ -113,7 +62,7 @@ export function saveArtifactSourceNow(root: string, src: A.Source): Promise<bool
   const b = bin(), dir = A.sourceCopy(root, src.id);
   if (!b) return Promise.resolve(false);
   if (!st.setup?.remote) {
-    if (!st.warnedApiKey) void vscode.window.showWarningMessage('Saving a claude.ai artifact source needs Claude Code signed in with a Claude account, not an API key. Save the page yourself and add the file as a source instead.');
+    if (!st.warnedApiKey) void vscode.window.showWarningMessage('Saving a claude.ai artifact source needs Claude Code signed in with a Claude account, not an API key. Save the page yourself and attach the file to the task instead.');
     st.warnedApiKey = true;
     return Promise.resolve(false);
   }
@@ -152,14 +101,6 @@ export function saveArtifactSourceNow(root: string, src: A.Source): Promise<bool
     clearInterval(timer); clearTimeout(reveal); sub.dispose(); savingTerms.delete(src.id); askingTerms.delete(src.id);
     const got = ready();
     if (got) {
-      // The design reference (🎨 Fix to match) lives outside the copy. When the saved design changed, its screens.json
-      // goes, so the next Fix to match builds the reference again; the same design keeps it.
-      const sum = (d: string) => { try { return createHash('sha1').update(fs.readdirSync(d).filter(f => !f.startsWith('.')).sort().map(f => { try { return fs.readFileSync(path.join(d, f)); } catch { return ''; } }).join('\0')).digest('hex'); } catch { return ''; } };
-      const before = sum(dir), after = sum(tmp), refJson = path.join(screensOf(dir), 'screens.json');
-      if (before && before !== after && fs.existsSync(refJson)) {
-        fs.rmSync(refJson, { force: true });
-        void vscode.window.showInformationMessage(`The design ${src.ref} changed since its reference was built. 🎨 Design → Fix to match builds it again.`);
-      }
       fs.rmSync(dir, { recursive: true, force: true });
       fs.rmSync(`${dir}.html`, { force: true }); // the single-page copy older versions saved
       fs.renameSync(tmp, dir);
@@ -172,12 +113,12 @@ export function saveArtifactSourceNow(root: string, src: A.Source): Promise<bool
       term.dispose();
       void vscode.window.showWarningMessage(`Cannot save ${src.ref}: the claude.ai account Claude Code is signed in to cannot open it. It belongs to, or was shared with, another account or organization (or it was deleted). ` +
         'The same email can be in several organizations (your personal plan and a company workspace): compare the organization the browser shows for the link with /status in Claude Code, and /login into that one. ' +
-        'Then press Save copy under 📎 Sources. Or save the page yourself and add the file as a source.', 'Open link', 'Sign in again')
+        'Then mention the link in a task or plan again to save it. Or save the page yourself and attach the file to the task.', 'Open link', 'Sign in again')
         .then(c => {
           if (c === 'Open link') void vscode.env.openExternal(vscode.Uri.parse(src.ref));
           else if (c === 'Sign in again') { const t2 = vscode.window.createTerminal({ name: 'Claude Code sign-in', cwd: root, env: { CLAUDECODE: null, CLAUDE_CODE_ENTRYPOINT: null, ANTHROPIC_API_KEY: null } }); t2.sendText([b, '/login'].map(q).join(' ')); t2.show(); }
         });
-    } else if (!got && !ok) void vscode.window.showWarningMessage(`Could not save ${src.ref} locally. "Artifact not found" means Claude Code is signed in to a claude.ai account that cannot open it: sign in with the account you use in the browser (/login in the terminal), then press Save copy under 📎 Sources.`, 'Show terminal').then(a => { if (a) term.show(); });
+    } else if (!got && !ok) void vscode.window.showWarningMessage(`Could not save ${src.ref} locally. "Artifact not found" means Claude Code is signed in to a claude.ai account that cannot open it: sign in with the account you use in the browser (/login in the terminal), then mention the link in a task or plan again.`, 'Show terminal').then(a => { if (a) term.show(); });
     resolve(got);
   };
   const timer = setInterval(() => { if (ready()) done(true); else if (notFound()) done(false, true); else if (Date.now() - started > 6 * 60_000) done(false); }, 1500);

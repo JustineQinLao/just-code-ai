@@ -9,7 +9,7 @@ import { sweepStacks } from './docker';
 import * as CodeMap from './codemap';
 import * as Terse from './terse';
 import * as App from './app';
-import { setupSkillBody, designFromCodeBody, fixDesignSteps } from './skill';
+import { setupSkillBody, designFromCodeBody } from './skill';
 import { Session, SessionOptions, Answer, Ask, AgentNode, TurnEnd, RunState, Step } from './session';
 import * as R from './registry';
 import * as Audit from './audit';
@@ -19,8 +19,8 @@ import { trackIssues, openIssues, acceptedIssues, roundLimit } from './issues';
 import { transcript, CHAT_APPEND, TASK_APPEND, PROJECT_APPEND, taskMessage, chatMessage } from './claude';
 import { ProjectLine, Owner, LineSession } from './projectline';
 import { ensureState } from './state';
-import { designCommands, parseFound } from './claude';
-import { carryOver, discoverAgents, reviewPrompt, runReview, sessionExists, sessionSize, taskPrompt, adb, userAllowRules, addUsage, Usage, PLANNER_APPEND, plannerFirst, parseProposals, RefineResult, artifactBrief, installedPlugin, webOptions } from './claude';
+import { parseFound } from './claude';
+import { carryOver, discoverAgents, reviewPrompt, runReview, sessionExists, sessionSize, taskPrompt, adb, userAllowRules, addUsage, Usage, PLANNER_APPEND, plannerFirst, parseProposals, RefineResult, installedPlugin, webOptions } from './claude';
 import * as A from './artifacts';
 import { ensurePlugin, pluginDir } from './plugin';
 import * as C from './checks';
@@ -78,8 +78,6 @@ export interface RunnerDeps {
   cli: string; // out/cli.js, for the reviewer's screenshot command
   // A long background job's live line (a VS Code progress notification): returns the reporter, closed by reporting ''. Optional (tests).
   progress?: (title: string) => ((line: string) => void) | undefined;
-  // Publishes an artifact task's page (needs an interactive claude: the Agent SDK cannot publish artifacts).
-  publish?(id: string): void;
   // Saves a local copy of every claude.ai artifact source that has none yet (links in `text` are added as sources
   // first), so plans and tasks build on the real page. Resolves when the copies are saved or could not be.
   saveSources?(text: string): Promise<void>;
@@ -419,18 +417,15 @@ export class Runner {
     // A task folder made before its dependencies were set up (or a resumed one): set up now; quick when already done.
     if (cwd !== this.root && !t.chat) await this.setupFolder(id, cwd, true);
     const sources = A.sprintSources(A.loadSources(this.root), t.sprintId ? this.store.data.sprints.find(x => x.id === t.sprintId) : undefined);
-    // An artifact task that names a page an earlier task published updates that page (same link) instead of a new one.
-    const reuse = !resume && t.output === 'artifact' && !t.artifactUrl ? this.publishedNamedIn(t) : undefined;
-    if (reuse) { patch = { ...patch, artifactUrl: reuse.url }; R.link(this.root, reuse.url, t.id, t.sprintId); }
     const title = (x: string) => this.store.task(x)?.title;
-    const first = t.chat ? (prompt ?? 'Hi') : resume ? (prompt ?? 'Continue the task.') : [taskPrompt(t, A.writeBrief(this.root, t, sources, title, this.d.cli)), t.init === 'design' ? designFromCodeBody() : t.init === 'fixdesign' ? this.fixDesignPrompt(t) : t.init ? setupSkillBody() : '',
-      t.output === 'artifact' ? artifactBrief(A.artifactFile(this.root, id), !!installedPlugin('frontend-design', undefined, 'skills'), reuse && { ...reuse, file: this.previousPage(reuse) }) : '', prompt].filter(Boolean).join('\n\n');
+    const first = t.chat ? (prompt ?? 'Hi') : resume ? (prompt ?? 'Continue the task.') : [taskPrompt(t, A.writeBrief(this.root, t, sources, title)), t.init === 'design' ? designFromCodeBody() : t.init ? setupSkillBody() : '',
+      prompt].filter(Boolean).join('\n\n');
     if (!resume) this.linkArtifacts(t, sources);
     const task = this.store.updateTask(id, { ...patch, sessionId, status: t.status === 'todo' ? 'doing' : t.status, error: undefined, live: true, startedAt: t.startedAt ?? Date.now() })!;
     const set = this.d.settings();
     const carry = carryOver(this.root, cwd);
     const personal = set.personalSetup ? [] : userAllowRules();
-    const web = webOptions(A.isUiTask(task), A.shotsDir(this.root, id), this.d.cli ? designCommands(this.d.cli) : []);
+    const web = webOptions(A.isUiTask(task), A.shotsDir(this.root, id), []);
     const terse = set.terseReplies !== false ? Terse.rules() : undefined;
     // The code map, used by JustCode rather than left to Claude (which rarely calls it): a task whose plan names its
     // files gets no map at all (its rule would only cost tokens on every step); any other task gets the map's best
@@ -448,7 +443,7 @@ export class Runner {
       ...(terse ? { remind: Terse.REMIND } : {}),
       bin, cwd, sessionId, resume, mode: this.modeFor(task), model: set.taskModel || undefined, effort: set.taskEffort || undefined, subagents: set.subagents, agent: task.agent,
       agents: carry.agents, settingsFile: carry.settingsFile, personal: set.personalSetup, chrome: set.chrome,
-      plugins: this.plugins(task.output === 'artifact' && !set.personalSetup ? [installedPlugin('frontend-design', undefined, 'skills')] : []),
+      plugins: this.plugins(),
       // The task's artifacts folder (brief, handoff), its screenshots and any sources outside the project.
       addDirs: [...new Set([...carry.addDirs, A.taskDir(this.root, id), ...(task.images?.length ? [path.dirname(task.images[0])] : []), ...A.outsideDirs(this.root, sources)])],
       mcpServers: web.mcpServers,
@@ -485,7 +480,7 @@ export class Runner {
     const set = this.d.settings();
     const map = await CodeMap.forSession(this.root, this.root, set.codeMap !== false);
     const terse = set.terseReplies !== false ? Terse.rules() : undefined;
-    const web = webOptions(A.isUiProject(this.root), path.join(this.root, '.justcode', 'shots'), this.d.cli ? designCommands(this.d.cli) : []);
+    const web = webOptions(A.isUiProject(this.root), path.join(this.root, '.justcode', 'shots'), []);
     const personal = set.personalSetup ? [] : userAllowRules();
     const jc = path.join(this.root, '.justcode');
     return {
@@ -633,7 +628,7 @@ export class Runner {
     if (!t.chat) {
       const title = (x: string) => this.store.task(x)?.title;
       const sources = A.sprintSources(A.loadSources(this.root), t.sprintId ? this.store.data.sprints.find(x => x.id === t.sprintId) : undefined);
-      const brief = A.writeBrief(this.root, task, sources, title, this.d.cli);
+      const brief = A.writeBrief(this.root, task, sources, title);
       const envNote = C.setupNote(this.root, this.root);
       first = taskMessage(task, brief, [envNote, prompt].filter(Boolean).join('\n\n') || undefined);
     }
@@ -787,7 +782,6 @@ export class Runner {
     if (found) this.store.updateTask(id, { found });
     if (t.appFix) void App.start(this.root, 'after Claude\'s fix').catch(() => undefined);   // ▶ App shows whether the fix worked
     if (t.init) this.store.updateTask(id, { status: 'done', live: undefined, reply, costUsd: cost });
-    if (t.init === 'fixdesign') this.designSetupDone(id);   // the setup made the reference: the style check runs (no Claude)
     else this.store.updateTask(id, { status: t.status === 'done' ? 'done' : 'review', live: undefined, reply, costUsd: cost });
     if (!t.init && this.checkBudget(id)) return;
     const pricey = !t.init && !t.chat ? costWarning({ ...t, costUsd: cost }, this.store.data.tasks) : undefined;
@@ -799,8 +793,6 @@ export class Runner {
     this.changed();
     this.pump();
     const cur = this.store.task(id);
-    // An artifact task's page is published (again, after a change) once Claude has written it.
-    if (cur?.output === 'artifact' && fs.existsSync(A.artifactFile(this.root, id))) { this.d.publish?.(id); return; }
     if (cur?.status !== 'review' || !(cur.branch || (cur.where === 'direct' && !cur.init)) || this.emptyAt.has(id) || cur.quick) return;
     // A folder task: no checks or review per task (the feature's end runs them once). Run all finishes it by itself;
     // one you started by hand waits for your Finish.
@@ -900,7 +892,6 @@ export class Runner {
 
 
   defaultMode: Task['mode'] = 'auto';
-  designStatus?: string;   // Fix to match measuring: what it is on now (shown on the board), undefined when idle
   // set by the extension from justCode.defaultMode
 
 

@@ -64,7 +64,7 @@ export interface SessionOptions {
   idleMs: number;
   personal?: boolean;         // also load the user's own Claude setup (plugins, skills, MCP, memory)
   chrome?: boolean;           // Claude in Chrome (`claude --chrome`): the session can drive your Chrome through the extension
-  plugins?: string[];         // plugin folders to load even in a lean session (e.g. frontend-design for artifact pages)
+  plugins?: string[];         // plugin folders to load even in a lean session (e.g. superpowers)
   label: string;              // name of the root node in the agent map
   guard?: (tool: string, input: Record<string, unknown>) => string | undefined;   // the project policy: a reason denies the call, in every mode
   audit?: (event: 'permission.allow' | 'permission.always' | 'permission.deny', detail: string, actor: Actor) => void;

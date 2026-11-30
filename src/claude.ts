@@ -213,19 +213,13 @@ export const transcript = (cwd: string, id: string) =>
   path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude'), 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), id + '.jsonl');
 export const sessionExists = (cwd: string, id: string) => fs.existsSync(transcript(cwd, id));
 
-// The first claude.ai artifact link in a session's transcript (the publish step's result), if any.
-export const ARTIFACT_URL = /https:\/\/claude\.ai\/(?:code\/)?artifact\/[A-Za-z0-9-]+/;
-export function artifactUrlIn(cwd: string, id: string) {
-  try { return ARTIFACT_URL.exec(fs.readFileSync(transcript(cwd, id), 'utf8'))?.[0]; } catch { return undefined; }
-}
-
 // Plugins Claude Code has installed (plugins/installed_plugins.json): name (without @marketplace) → install path.
 // With several scopes the user scope wins; entries whose folder is missing are ignored (`need`: a subfolder that must exist, e.g. 'skills').
 const pluginsFile = () => path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude'), 'plugins', 'installed_plugins.json');
 export function installedPlugins(file = pluginsFile(), need?: string): Record<string, string> {
   const found: Record<string, string> = {};
   try {
-    const all = JSON.parse(fs.readFileSync(file, 'utf8'))?.plugins ?? {};
+    const all =JSON.parse(fs.readFileSync(file, 'utf8'))?.plugins ?? {};
     const ok = (e: { installPath?: string }) => !!e.installPath && fs.existsSync(need ? path.join(e.installPath, need) : e.installPath);
     for (const [key, list] of Object.entries<{ scope?: string; installPath?: string }[]>(all)) {
       const entries = Array.isArray(list) ? list : [];
@@ -236,23 +230,10 @@ export function installedPlugins(file = pluginsFile(), need?: string): Record<st
   } catch { /* no plugins file */ }
   return found;
 }
-// One installed plugin's folder, e.g. installedPlugin('frontend-design'). Lean task sessions do not load your plugins,
-// so artifact tasks are given the design plugin by path.
+// One installed plugin's folder, e.g. installedPlugin('superpowers'). Lean task sessions do not load your plugins,
+// so the ones they need are given by path.
 export const installedPlugin = (name: string, file?: string, need?: string) => installedPlugins(file, need)[name];
 
-// What an artifact task is told: build one page with the design skill, in the shape claude.ai artifacts accept.
-export function artifactBrief(file: string, design: boolean, update?: { url: string; title?: string; file?: string }) {
-  return [`## Result: a page, published as a claude.ai artifact`,
-    `This task's result is one web page, not a code change. Write it as a single self-contained HTML file at ${file} (create or overwrite it).`,
-    update ? `This task updates the existing artifact "${update.title ?? update.url}" (${update.url}): JustCode republishes it to the same link.${update.file ? ` Start from its current page, ${update.file} (copy it to the file above, then change it).` : ''}` : '',
-    design ? 'Use the frontend-design skill (/frontend-design:frontend-design) for the visual design: a deliberate palette, typography and layout, not a generic template.' :
-      'Give it a deliberate visual design: a clear palette, typography and layout, not a generic template.',
-    'The page must follow the artifact rules: a <title> of two to four words; all CSS and JavaScript inline; images as inline SVG or data URIs; ' +
-      'scripts only from cdnjs.cloudflare.com, cdn.jsdelivr.net/npm, unpkg.com, cdn.tailwindcss.com or code.jquery.com with an exact version; fonts only from Google Fonts; ' +
-      'no fetch to other hosts; no relative links; colors as CSS variables with a dark mode (prefers-color-scheme); works at phone width; under 16 MB.',
-    'Build the content from the project and the task (read the code or data you need). Do not publish it yourself: when you finish, JustCode publishes the file and puts the link on the card. ' +
-      'If the user asks for changes later, edit the same file.'].filter(Boolean).join('\n');
-}
 export const sessionSize = (cwd: string, id: string) => { try { return fs.statSync(transcript(cwd, id)).size; } catch { return 0; } };
 
 export interface LogStep { kind: 'user' | 'say' | 'tool' | 'result' | 'error' | 'info'; text: string; time?: string }
@@ -362,8 +343,6 @@ export const PLAYWRIGHT_TOOLS = 'mcp__playwright';
 // --allow-unrestricted-file-access: a design's saved copy is opened as a file:// page (blocked by default) and screenshots
 // are written outside the session's folder (a task's shots folder).
 export const playwrightMcp = (shots: string) => ({ playwright: { type: 'stdio' as const, command: 'npx', args: ['-y', '@playwright/mcp@0.0.85', '--headless', '--isolated', '--allow-unrestricted-file-access', '--output-dir', shots] } });
-// JustCode's own design commands (cli.js), allowed in UI sessions and reviews: they only read and write measure files.
-export const designCommands = (cli: string) => [`Bash(node ${q(cli)} design-diff:*)`, `Bash(node ${q(cli)} design-css:*)`, `Bash(node ${q(cli)} design-capture:*)`];
 export const SHOT_RULE = (shots: string) => `Take screenshots only with the Playwright MCP tool browser_take_screenshot (headless); always pass filename as the absolute path "${shots}/<name>.png" (a bare name lands in the project folder). If the browser is missing, call browser_install once and retry. Never use npx playwright, a screenshot script or a visible browser.`;
 
 // Tool options for a UI session or review: the MCP server and its allow rule are added together, or not at all.
@@ -491,7 +470,7 @@ export interface ReviewRun { verdict: Verdict; sessionId?: string; usage?: Usage
 
 // resume: continue the same reviewer session (its context is cached) instead of reviewing from scratch.
 export async function runReview(prompt: string, o: HeadlessOpts & { shots: string; extra?: string[]; web?: boolean; adbBin?: string; cli?: string; resume?: string; map?: { allowed: string[]; rule?: string } }): Promise<ReviewRun> {
-  const w = webOptions(!!o.web, o.shots, ['Read', 'Grep', 'Glob', ...[...REVIEW_COMMANDS, ...(o.extra ?? []), ...(o.adbBin ? [o.adbBin] : []), ...(o.cli ? [`node ${q(o.cli)} screenshot`, `node ${q(o.cli)} design-diff`, `node ${q(o.cli)} design-capture`] : [])].map(c => c.includes('*') ? `Bash(${c})` : `Bash(${c}:*)`)]);
+  const w = webOptions(!!o.web, o.shots, ['Read', 'Grep', 'Glob', ...[...REVIEW_COMMANDS, ...(o.extra ?? []), ...(o.adbBin ? [o.adbBin] : []), ...(o.cli ? [`node ${q(o.cli)} screenshot`] : [])].map(c => c.includes('*') ? `Bash(${c})` : `Bash(${c}:*)`)]);
   // The code map (when there is one): the reviewer finds callers and dependents without reading file after file.
   const allow = [...w.allowed, ...(o.map?.allowed ?? [])];
   // Test runners run once instead of watching (CI), and no single command can hold the review for long.
@@ -572,7 +551,7 @@ How to plan:
 3. Make each task one change that can be built on its own, in build order. Prefer 2-6 bigger tasks per feature; split only what is bigger than about a day of work. Never add separate verify, test, recapture or integrate tasks: JustCode runs the tests and one review for the whole feature at its end. Design work (matching a design or mockup) is one task that builds every screen.
 4. Where the tasks run is my choice, not yours. Set "where" on every item: "current" (in the project folder on the checked-out branch, one at a time, no new branch or worktree), "sprint" (grouped in a sprint, still on the checked-out branch) or "task" (each task isolated on its own branch: costly, only for risky work the user asks to isolate). If I name the branch I am on, or say "this branch", "current branch", "no new branch" or "no worktree", use "current". If I did not say, use "current". Use sprints only with "sprint": group tasks into a sprint when there are more than about 5, each with a one-line goal, and reuse an open sprint only when it is the same piece of work (never a sprint that is already merged).
 5. Build order: foundations first (models, tokens, shared components, layout), features next, and tasks that verify or document the whole (captures, PDFs, e2e reports) last. A task never depends on a later one. If the project has a plan-tasks skill, follow it.
-6. When a source is a design (a saved design canvas folder with project/canvas.json, mockups, screenshots), open it before proposing UI tasks. Give each UI task the exact screen files it must match in "files" by absolute path (e.g. "<project root>/.justcode/sources/<id>/project/Staff-Floor.dc.html", or a screen's PNG and HTML from the copy's screens/screens.json when it has one: tasks run in folders without .justcode) and in "done" a check that the built screen has the same sections, labels, order and styling as that file, shown by a screenshot at the design's width.
+6. When the request has a design (a claude.ai link, a saved copy, or screenshots), make ONE task that builds every screen and compares each with the design by screenshot.
 
 After every turn, end your message with the FULL proposed To do list as one JSON block:
 \`\`\`tasks

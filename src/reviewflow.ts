@@ -14,7 +14,7 @@ import { SecretsFound, describeSecrets } from './secrets';
 import { loadPolicy, violations, toolArg } from './policy';
 import { trackIssues, openIssues, acceptedIssues, roundLimit } from './issues';
 import { transcript } from './claude';
-import { carryOver, discoverAgents, reviewPrompt, runReview, sessionExists, sessionSize, taskPrompt, adb, userAllowRules, addUsage, Usage, PLANNER_APPEND, plannerFirst, parseProposals, RefineResult, artifactBrief, installedPlugin, webOptions } from './claude';
+import { carryOver, discoverAgents, reviewPrompt, runReview, sessionExists, sessionSize, taskPrompt, adb, userAllowRules, addUsage, Usage, PLANNER_APPEND, plannerFirst, parseProposals, RefineResult, installedPlugin, webOptions } from './claude';
 import * as A from './artifacts';
 import { ensurePlugin, pluginDir } from './plugin';
 import * as C from './checks';
@@ -182,9 +182,8 @@ export const reviewMethods = {
         this.d.notify('info', `"${t.title}" needs no AI review (${tri.why}). Ready to merge.`, id, true);
         return;
       }
-      // A design fix is checked by measuring (the builder's diff files, then the next round's re-measure): the light reviewer is enough.
-      const light = tri.level === 'light' || !!t.designFix;
-      const model = light ? (o.lightModel || (t.designFix ? 'sonnet' : o.model)) : o.model;
+      const light = tri.level === 'light';
+      const model = light ? (o.lightModel || o.model) : o.model;
       const effort = light ? 'low' : o.effort;
       this.store.updateTask(id, { review: { ...keep, state: 'running', attempts, head, level: tri.level === 'none' ? 'full' : tri.level, why: tri.why } });
       const reviewer = discoverAgents(this.root).find(a => a.scope === 'project' && /review/i.test(a.name))?.name;

@@ -8,7 +8,7 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 import { matches, alwaysChoice, parseRule, setBudget } from '../policy';
 import { stopsOthersContainers } from '../policy';
-import { webOptions, reviewPrompt, playwrightMcp, PLAYWRIGHT_TOOLS, agentLog, savedAgents, sessionSettings, usableCommands, sessionLog, parseVerdict, carryOver, claudeEnv, parseProposals, taskText, plannerFirst, installedPlugin, installedPlugins, artifactBrief, ARTIFACT_URL } from '../claude';
+import { webOptions, reviewPrompt, playwrightMcp, PLAYWRIGHT_TOOLS, agentLog, savedAgents, sessionSettings, usableCommands, sessionLog, parseVerdict, carryOver, claudeEnv, parseProposals, taskText, plannerFirst, installedPlugin, installedPlugins } from '../claude';
 import { Limits, isLimitError } from '../limits';
 import { Store, resolveWhere, splitTitle, runsApp } from '../store';
 import { projectSetup } from '../setup';
@@ -532,7 +532,7 @@ test('phone auth: link sets cookie, missing/wrong/old token gets 401', async () 
   } finally { srv.close(); }
 });
 
-test('artifact tasks: frontend-design is found by path, the brief sets the rules, the link is read', () => {
+test('installed plugins are found by path', () => {
   const dir = tmp(), install = path.join(dir, 'fd', '1.1.1');
   fs.mkdirSync(path.join(install, 'skills', 'frontend-design'), { recursive: true });
   const file = path.join(dir, 'installed_plugins.json');
@@ -542,12 +542,6 @@ test('artifact tasks: frontend-design is found by path, the brief sets the rules
   assert.equal(installedPlugin('superpowers', file), undefined);
   assert.deepEqual(installedPlugins(file), { 'frontend-design': install });
   assert.equal(installedPlugin('frontend-design', path.join(dir, 'none.json')), undefined);
-  const brief = artifactBrief('/p/.justcode/tasks/t1/artifact.html', true);
-  assert.match(brief, /\/p\/\.justcode\/tasks\/t1\/artifact\.html/);
-  assert.match(brief, /frontend-design/);
-  assert.match(brief, /Do not publish it yourself/);
-  assert.equal(ARTIFACT_URL.exec('{"text":"Published: https://claude.ai/code/artifact/5fbea6f3-aa11-4c2d-9e7a-0b1c2d3e4f50 ok"}')?.[0], 'https://claude.ai/code/artifact/5fbea6f3-aa11-4c2d-9e7a-0b1c2d3e4f50');
-  assert.equal(ARTIFACT_URL.exec('see https://claude.ai/artifact/abc123')?.[0], 'https://claude.ai/artifact/abc123');
 });
 
 test('bypass-all forces bypassPermissions at run time, and off leaves the mode alone', () => {
@@ -806,10 +800,10 @@ test('a claude.ai artifact source: briefs point at the saved copy, and the task 
   fs.writeFileSync(path.join(dir, 'index.html'), '<html></html>');
   assert.match(A.writeBrief(root, t, [src]), new RegExp(`${esc}/ \\(saved copy of https://claude.ai/artifact/`));
   assert.deepEqual(A.outsideDirs(root, [src]), [dir]);
-  // A design canvas: the brief names its screen index and says to match the screens.
+  // A design canvas: the brief names its screen index and says to build every screen and compare by screenshot.
   fs.mkdirSync(path.join(dir, 'project'));
   fs.writeFileSync(path.join(dir, 'project', 'canvas.json'), '{"boards":{}}');
-  assert.match(A.writeBrief(root, t, [src]), /saved copy of the design canvas[\s\S]*project\/canvas\.json lists every screen[\s\S]*build them to match/);
+  assert.match(A.writeBrief(root, t, [src]), /saved copy of the design https:[\s\S]*project\/canvas\.json lists every screen[\s\S]*Build every screen in this task and compare each with the design by screenshot/);
 });
 
 test('sprint sources: a sprint uses the ones it lists, an older sprint all; pasted links match their source', () => {
@@ -1091,9 +1085,11 @@ test('a subagent\'s saved transcript: steps, model, final answer, tokens and tim
 
 test('writePlugin writes the plugin folder once and keeps unchanged files', () => {
   const root = tmp(), dir = path.join(root, '.justcode', 'plugin');
+  fs.mkdirSync(path.join(dir, 'skills', 'fix-design'), { recursive: true }); fs.writeFileSync(path.join(dir, 'skills', 'fix-design', 'SKILL.md'), 'old');
   const a = writePlugin(root);
-  for (const f of ['.claude-plugin/plugin.json', 'skills/plan-tasks/SKILL.md', 'skills/design-from-artifact/SKILL.md', 'skills/fix-design/SKILL.md', 'agents/reviewer.md', 'agents/planner.md', 'agents/implementer.md'])
+  for (const f of ['.claude-plugin/plugin.json', 'skills/plan-tasks/SKILL.md', 'skills/design-from-artifact/SKILL.md', 'agents/reviewer.md', 'agents/planner.md', 'agents/implementer.md'])
     assert.ok(fs.existsSync(path.join(dir, f)), f);
+  assert.ok(!fs.existsSync(path.join(dir, 'skills', 'fix-design')), 'the old Fix to match skill is removed');
   assert.match(fs.readFileSync(path.join(dir, 'agents', 'reviewer.md'), 'utf8'), /<root>\/\.justcode\/tasks\/<id>\/shots\//);
   assert.deepEqual(fs.readdirSync(root), ['.justcode']);
   const b = writePlugin(root);
@@ -1104,7 +1100,7 @@ test('writePlugin writes the plugin folder once and keeps unchanged files', () =
 test('artifact path helpers stay under <root>/.justcode/', () => {
   const root = path.join(os.tmpdir(), 'jc-root');
   const base = path.join(root, '.justcode') + path.sep;
-  const paths = [A.sourceCopy(root, 'x'), A.taskDir(root, 'x'), A.briefFile(root, 'x'), A.handoffFile(root, 'x'), A.artifactFile(root, 'x'), A.shotsDir(root, 'x'),
+  const paths = [A.sourceCopy(root, 'x'), A.taskDir(root, 'x'), A.briefFile(root, 'x'), A.handoffFile(root, 'x'), A.shotsDir(root, 'x'),
     A.reviewFile(root, 'x'), A.checksLog(root, 'x'), A.planFile(root, 'x'), A.progressFile(root), A.projectFile(root), A.designMdFile(root), A.promptsFile(root)];
   for (const p of paths) assert.ok(p.startsWith(base), p);
   assert.equal(A.shotsDir(root, 'x'), path.join(root, '.justcode', 'tasks', 'x', 'shots'));
@@ -1321,7 +1317,6 @@ test('design: listDesigns parses a tree and caches 24h; install writes sha256; b
   const ui = { id: 'u', title: 'Restyle the settings page', mode: 'auto', status: 'todo', created: 0 } as any;
   const be = { id: 'b', title: 'Fix retry logic in queue', mode: 'auto', status: 'todo', created: 0 } as any;
   assert.match(A.writeBrief(root, ui, []), /## Design system/);
-  assert.match(A.writeBrief(root, { ...be, output: 'artifact' }, []), /## Design system/);
   assert.doesNotMatch(A.writeBrief(root, be, []), /## Design system/);
   D.removeDesign(root);
   assert.doesNotMatch(A.writeBrief(root, ui, []), /## Design system/);
@@ -1769,108 +1764,6 @@ test('code map for planner and reviewer: changed names from a diff; outline only
   assert.doesNotMatch(o, /OrderTests/, 'test code is not an outline hub');
 });
 
-test('fix to match: a design with screens/ is described in the brief, and the review checks the screenshots against it', () => {
-  const root = tmp(), copy = A.sourceCopy(root, 'd1');
-  const ref = path.join(root, '.justcode', 'design', 'ref', 'd1');
-  fs.mkdirSync(ref, { recursive: true }); fs.mkdirSync(copy, { recursive: true });
-  fs.writeFileSync(path.join(copy, 'index.html'), '<html></html>');
-  fs.writeFileSync(path.join(ref, 'screens.json'), '{"screens":[]}');
-  const src: A.Source = { id: 'd1', kind: 'url', ref: 'https://claude.ai/artifact/Abc' };
-  const task = { id: 't1', title: 'Match the login screen', description: `Files: ${path.join(ref, 'c-login-390.png')}`, mode: 'auto', status: 'todo', created: 0 } as any;
-  const brief = A.writeBrief(root, task, [src]);
-  assert.match(brief, /screens\.json lists every screen/);
-  assert.match(brief, /<screen>~<label>\[~<label>…\]-<width>; states\.json lists each with its steps/);
-  assert.match(brief, /"states": "[^"]*design\/ref\/d1\/states\.json"/);
-  assert.match(reviewPrompt(task, 'main', 'd', { shots: '/s', web: true }), /# Design match/);
-  assert.doesNotMatch(reviewPrompt({ ...task, description: 'Files: a.ts' }, 'main', 'd', { shots: '/s', web: true }), /# Design match/);
-});
-
-import { diffMeasures, parseMeasure } from '../designdiff';
-import { SHOT_CODE, MEASURE_FN } from '../skill';
-test('design diff: measured from code, matched by text, within a few pixels', () => {
-  const item = (text: string, o: any = {}) => ({ text, x: 0, w: 100, h: 20, font: 'Fira Sans', size: 14, weight: '400', color: 'rgb(0, 0, 0)', align: 'start', bg: 'rgba(0, 0, 0, 0)', radius: '0px', box: { x: 530, w: 380, pad: '40px', radius: '12px', bg: 'rgb(255, 255, 255)', border: '1px rgb(0, 0, 0)' }, ...o });
-  const design = { items: [item('Log in', { size: 34, font: 'Bricolage Grotesque' }), item('Then apply to Agos'), item('Password')] };
-  const app = { items: [item('Log in', { size: 34, font: 'Trebuchet MS', w: 103 }), item('Password', { box: { x: 500, w: 430, pad: '40px', radius: '12px', bg: 'rgb(255, 255, 255)', border: '1px rgb(0, 0, 0)' } }), item('Show password')] };
-  assert.deepEqual(diffMeasures(design, app), [
-    '"Log in" font: design Bricolage Grotesque, app Trebuchet MS',
-    'container of "Password" x: design 530px, app 500px',
-    'container of "Password" w: design 380px, app 430px',
-    'missing in app: "Then apply to Agos"',
-    'extra in app: "Show password"',
-  ]);
-  assert.deepEqual(diffMeasures(design, design), []);
-  assert.deepEqual(diffMeasures({ items: [item('svg', { size: 16 })] }, { items: [item('svg', { size: 13 })] }), [], 'unlabelled icons are not paired by order');
-  assert.equal(parseMeasure(JSON.stringify(JSON.stringify(design))).items.length, 3, 'a result saved as a JSON string');
-  // The browser code is embedded in prompts: it must be valid JavaScript with its placeholders.
-  assert.doesNotThrow(() => new Function(`return (${SHOT_CODE.replace("'URL'", "'u'").replace('WIDTH', '390').replace("'PNG'", "'p'").replace('ACTIONS', '[{"click":"Pay","fill":[{"label":"Name","value":"x"}]}]')})`));
-  assert.doesNotThrow(() => new Function(`return (${MEASURE_FN})`));
-});
-
-import { parseJobs, resultOf, shotCode, diffAll } from '../designcapture';
-test('design capture: one jobs file for every screen, run_code results read back, every pair diffed', () => {
-  const jobs = parseJobs(JSON.stringify({ groups: [{ setup: 'async (page) => 1', shots: [{ url: 'file:///a.html', width: 390, png: '/s/a-390.png', json: '/s/a-390.json' }] }] }));
-  assert.equal(jobs.groups[0].shots.length, 1);
-  assert.equal(parseJobs(JSON.stringify([{ url: 'u', width: 1440, png: 'p', json: 'j' }])).groups.length, 1, 'a bare list of shots');
-  assert.throws(() => parseJobs('{"groups":[{"shots":[{"url":"u"}]}]}'), /url, width/);
-  assert.match(shotCode(jobs.groups[0].shots[0]), /const url = "file:\/\/\/a\.html", width = 390, png = "\/s\/a-390\.png"/);
-  assert.deepEqual(resultOf('### Result\n[{"name":"a","html":"<p>"}]\n### Ran Playwright code\n```js'), [{ name: 'a', html: '<p>' }]);
-  const root = tmp(), d = path.join(root, 'd'), a = path.join(root, 'a');
-  fs.mkdirSync(d); fs.mkdirSync(a);
-  const it = (text: string, size: number) => ({ text, x: 0, w: 10, h: 10, font: 'F', size, weight: '400', color: 'c', align: 'start', bg: 'b', radius: '0px', box: null });
-  fs.writeFileSync(path.join(d, 'x-390.json'), JSON.stringify({ items: [it('Hi', 16)] }));
-  fs.writeFileSync(path.join(a, 'x-390.json'), JSON.stringify({ items: [it('Hi', 15)] }));
-  fs.writeFileSync(path.join(d, 'y-390.json'), JSON.stringify({ items: [it('Same', 16)] }));
-  fs.writeFileSync(path.join(a, 'y-390.json'), JSON.stringify({ items: [it('Same', 16)] }));
-  assert.deepEqual(diffAll(d, a, a).rows.map(r => ({ name: r.name, n: r.n })), [{ name: 'x-390', n: 1 }, { name: 'y-390', n: 0 }]);
-  assert.match(fs.readFileSync(path.join(a, 'compare.html'), 'utf8'), /<h2>x-390 <small>1 difference/, 'a side-by-side page of every pair');
-  assert.match(fs.readFileSync(path.join(a, 'x-390.diff.txt'), 'utf8'), /"Hi" size: design 16, app 15/);
-});
-
-import { screenOf } from '../designcapture';
-test('screen names', () => {
-  assert.equal(screenOf('c-root-guest-1440'), 'c-root-guest');
-});
-test('fix to match: text the app lacks or adds is not a shared style, and states are not more screens', () => {
-  const root = tmp(), shots = path.join(root, 'screens'), audit = path.join(root, 'audit');
-  fs.mkdirSync(shots); fs.mkdirSync(audit);
-  const it = (text: string, size = 14) => ({ text, cls: 'muted', x: 0, w: 10, h: 10, font: 'F', size, weight: '400', color: 'c', align: 'start', bg: 'b', radius: '0px', box: null });
-  for (const n of ['c-a-390', 'c-a~menu-390', 'c-a~more-390', 'c-b-390', 'c-b~menu-390']) {
-    fs.writeFileSync(path.join(shots, `${n}.json`), JSON.stringify({ items: [it('Title')] }));
-    fs.writeFileSync(path.join(audit, `${n}.json`), JSON.stringify({ items: [it('Title', 13), it('Switch role')] }));
-  }
-  const r = diffAll(shots, audit, audit);
-  assert.deepEqual(r.shared, [], 'on 2 screens (5 with states), and "Switch role" is content');
-  assert.match(fs.readFileSync(path.join(audit, 'c-a~menu-390.diff.txt'), 'utf8'), /extra in app: "Switch role"/, 'still a difference of the screen');
-});
-
-import { isSample, usableSample } from '../designdiff';
-test('design sample data: whole values only, so a sentence mentioning one is still compared', () => {
-  const sample = usableSample(['Malanday', '₱75', 'Blk 7 Lot 12 Sampaguita St., Brgy. Malanday', 'Then apply to Agos Water – Malanday. You will not need to register again.']);
-  assert.deepEqual(sample, ['Malanday', '₱75', 'Blk 7 Lot 12 Sampaguita St., Brgy. Malanday'], 'an address is sample, a sentence is copy');
-  assert.ok(isSample('Malanday', sample));
-  assert.ok(isSample('₱75 · 3', sample));
-  assert.ok(!isSample('Then apply to Agos Water – Malanday.', sample));
-});
-
-import { similarity } from '../designdiff';
-import { pixelScore } from '../designcapture';
-import { PNG } from 'pngjs';
-test('design diff: near copy is one element, and screenshots get a pixel score with a diff image', () => {
-  const it = (text: string, cls = 'muted') => ({ text, cls, x: 0, w: 10, h: 10, font: 'F', size: 14, weight: '400', color: 'c', align: 'start', bg: 'b', radius: '0px', box: null });
-  assert.ok(similarity('You won\'t need to register again.', 'You will not need to register again.') > 0.6);
-  assert.deepEqual(diffMeasures({ items: [it("You won't need to register again.")] }, { items: [it('You will not need to register again.')] }),
-    ['copy differs: design "You won\'t need to register again.", app "You will not need to register again."']);
-  assert.deepEqual(diffMeasures({ items: [it('Orders')] }, { items: [it('Logout', 'x')] }), ['missing in app: "Orders"', 'extra in app: "Logout"'], 'unalike texts stay apart');
-  const root = tmp(), png = (name: string, w: number, h: number, red: number) => { const p = new PNG({ width: w, height: h }); for (let i = 0; i < p.data.length; i += 4) { p.data[i] = (i / 4) < red ? 255 : 255; p.data[i + 1] = (i / 4) < red ? 0 : 255; p.data[i + 2] = (i / 4) < red ? 0 : 255; p.data[i + 3] = 255; } fs.writeFileSync(path.join(root, name), PNG.sync.write(p)); return path.join(root, name); };
-  const a = png('a.png', 10, 10, 0), same = png('b.png', 10, 10, 0), half = png('c.png', 10, 10, 50), longer = png('d.png', 10, 20, 0);
-  assert.equal(pixelScore(a, same), 0);
-  assert.equal(pixelScore(a, half, path.join(root, 'diff.png')), 50);
-  assert.ok(fs.existsSync(path.join(root, 'diff.png')));
-  assert.equal(pixelScore(a, longer), 0, 'a longer page is the app shot whole against one design frame: only the rows both have count');
-  assert.equal(pixelScore(a, png('e.png', 20, 10, 0)), 100, 'other widths are not comparable');
-});
-
-
 test('a plan applied to the current branch makes direct tasks with no sprint; per task, own branches with no sprint', () => {
   const { root } = leaseRepo();
   const store = new Store(root);
@@ -1963,139 +1856,19 @@ test('a task may not stop containers it did not start', () => {
   assert.equal(stopsOthersContainers('docker ps; docker compose up -d --build; docker compose logs backend', id, false), undefined);
 });
 
-import { exploreCode, replayCode, stateShots, screensOf, State } from '../designcapture';
-test('design states: explore and replay code is valid JS, app shots click the same label, the reference lives outside the copy', () => {
-  const open = 'async (page, name) => "#root"', snap = 'async (page, sel) => "<html></html>"';
-  for (const code of [exploreCode(open, snap, 'c-pay-390'), replayCode(open, snap, 'c-pay-1440', ['Pay', 'GCash'])]) {
-    assert.doesNotMatch(code, /__(OPEN|SNAP|NAME|LABEL|MAX)__/);
-    assert.doesNotThrow(() => new Function(`return (${code})`));
-  }
-  const states: State[] = [{ name: 'c-pay~gcash-390', base: 'c-pay-390', label: 'GCash', kind: 'state' }, { name: 'c-pay~more-390', base: 'c-pay-390', label: 'More', kind: 'overlay' }];
-  const extra = stateShots([{ url: 'http://app/order/new', width: 390, png: '/a/c-pay-390.png', json: '/a/c-pay-390.json' }], states);
-  assert.deepEqual(extra, [{ url: 'http://app/order/new', width: 390, png: '/a/c-pay~gcash-390.png', json: '/a/c-pay~gcash-390.json', actions: [{ click: 'GCash' }] },
-    { url: 'http://app/order/new', width: 390, png: '/a/c-pay~more-390.png', json: '/a/c-pay~more-390.json', actions: [{ click: 'More' }] }], 'menus and sheets are shot too');
-  assert.equal(screensOf('/p/.justcode/sources/abc'), '/p/.justcode/design/ref/abc');
-  assert.equal(screensOf('/designs/mine'), '/designs/mine/screens');
-});
-
-import { framePage, sameText } from '../designcapture';
 import { newerInstalled } from '../version';
-test('design pages keep the device height; a gallery screen equal to a state is the same page; a newer install is found', () => {
-  const f = framePage('<html><head></head><body style="margin:0"><div class="scr">x</div></body></html>', 390);
-  assert.match(f, /<body style="margin:0"><div data-jc-frame style="width:390px;height:844px"><div class="scr">x<\/div><\/div><\/body>/);
-  assert.match(f, /\[data-jc-frame\]>\*:only-child\{height:100%\}<\/style><\/head>/);
-  assert.equal(framePage(f, 390), f, 'framed once');
-  assert.match(framePage('<body><p>y</p></body>', 1440), /height:900px/);
-  const page = (extra: string) => `<html><body><h1>How will you pay?</h1><p>Total ₱75 GCash Pay the driver Place order Confirm order Your name</p>${extra}</body></html>`;
-  assert.ok(sameText(page(''), page('<button>Confirm</button>')));
-  assert.ok(!sameText(page(''), '<body><h1>Home</h1><p>Welcome back Order water Copy number More</p></body>'));
+test('a newer install is found', () => {
   const dir = tmp();
   for (const d of ['justine.just-code-2.20.4', 'justine.just-code-2.21.1', 'justine.just-code-2.21.0', 'other.ext-9.0.0']) fs.mkdirSync(path.join(dir, d));
   assert.equal(newerInstalled(path.join(dir, 'justine.just-code-2.21.0'), '2.21.0'), '2.21.1');
   assert.equal(newerInstalled(path.join(dir, 'justine.just-code-2.21.1'), '2.21.1'), undefined);
 });
 
-test('a state several clicks deep is shot in the app with every step, typing the design values first', () => {
-  const st: State = { name: 'c-pay~place-order~confirm-390', base: 'c-pay-390', label: 'Confirm', kind: 'state',
-    steps: [{ click: 'Place order' }, { click: 'Confirm', fill: [{ label: 'Your name', value: 'Maria Santos' }] }] };
-  const [sh] = stateShots([{ url: 'http://app/order', width: 390, png: '/a/c-pay-390.png', json: '/a/c-pay-390.json' }], [st, { name: 'c-pay~copy-390', base: 'c-pay-390', label: 'Copy', kind: 'toast' }]);
-  assert.deepEqual(sh.actions, st.steps);
-  assert.match(shotCode(sh), /"fill":\[\{"label":"Your name","value":"Maria Santos"\}\]/);
-  assert.doesNotThrow(() => new Function(`return (${shotCode(sh)})`));
-});
-
-import { blankPng } from '../designcapture';
-test('a blank screenshot (the app had not drawn) is told apart from a real one', () => {
-  const dir = tmp(), { PNG } = require('pngjs');
-  const png = (fill: (x: number, y: number) => number[]) => { const p = new PNG({ width: 40, height: 40 }); for (let y = 0; y < 40; y++) for (let x = 0; x < 40; x++) { const [r, g, b] = fill(x, y), i = (y * 40 + x) * 4; p.data[i] = r; p.data[i + 1] = g; p.data[i + 2] = b; p.data[i + 3] = 255; } return PNG.sync.write(p); };
-  fs.writeFileSync(path.join(dir, 'blank.png'), png(() => [233, 241, 243]));
-  fs.writeFileSync(path.join(dir, 'page.png'), png((x, y) => y < 10 ? [255, 255, 255] : x % 7 < 2 ? [20, 20, 20] : y % 5 ? [233, 241, 243] : [200, 30, 30]));
-  assert.equal(blankPng(path.join(dir, 'blank.png')), true);
-  assert.equal(blankPng(path.join(dir, 'page.png')), false);
-  assert.equal(blankPng(path.join(dir, 'missing.png')), false);
-});
-
-import { shotIsCurrent } from '../designcapture';
 import { backgroundDesignRun } from '../policy';
-test('a long design capture resumes: current design shots are kept, app shots are always new; it never runs in the background', () => {
-  const dir = tmp(), { PNG } = require('pngjs');
-  const page = path.join(dir, 'c-login-390.html'), png = path.join(dir, 'c-login-390.png'), json = path.join(dir, 'c-login-390.json');
-  const img = new PNG({ width: 40, height: 40 }); for (let i = 0; i < img.data.length; i += 4) { img.data[i] = (i * 7) % 256; img.data[i + 1] = (i * 3) % 256; img.data[i + 2] = (i * 11) % 256; img.data[i + 3] = 255; }
-  fs.writeFileSync(page, '<html></html>');
-  const old = new Date(Date.now() - 60_000); fs.utimesSync(page, old, old);
-  fs.writeFileSync(png, PNG.sync.write(img)); fs.writeFileSync(json, '{"items":[]}');
-  const sh = { url: `file://${page}`, width: 390, png, json };
-  assert.equal(shotIsCurrent(sh), true);
-  assert.equal(shotIsCurrent({ ...sh, url: 'http://localhost:4200/login' }), false, 'app shots are always new');
-  assert.equal(shotIsCurrent({ ...sh, actions: [{ click: 'Pay' }] }), false);
-  fs.utimesSync(page, new Date(), new Date(Date.now() + 5000));
-  assert.equal(shotIsCurrent(sh), false, 'the page changed since');
+test('a design capture never runs in the background', () => {
   assert.match(backgroundDesignRun({ command: 'node cli.js design-capture jobs.json', run_in_background: true }) ?? '', /foreground/);
   assert.equal(backgroundDesignRun({ command: 'node cli.js design-capture jobs.json' }), undefined);
   assert.equal(backgroundDesignRun({ command: 'docker compose up -d', run_in_background: true }), undefined);
-});
-
-import { mergeTwins } from '../designcapture';
-test('gallery screens merge into a state only when they are that state: no menus, no back steps, no cycles', () => {
-  const words = 'Bukal Water Station At risk of leaving 1 branch 3 users joined Mar 2026 Orders Logins Unsettled problems Health score';
-  const pages: Record<string, string> = {
-    'a-detail-view-390': `<body><h1>Business detail</h1><p>${words}</p><button>Pause business</button><button>Close business</button></body>`,
-    'a-detail-pause-390': `<body><h1>Business detail</h1><p>${words}</p><h2>Pause Bukal Water Station?</h2><button>Cancel</button></body>`,
-    'a-detail-view~pause-business-390': `<body><h1>Business detail</h1><p>${words}</p><h2>Pause Bukal Water Station?</h2><button>Cancel</button></body>`,
-    'a-detail-pause~cancel-390': `<body><h1>Business detail</h1><p>${words}</p><button>Pause business</button><button>Close business</button></body>`,
-    'c-root-guest-390': `<body><h1>Fresh water, delivered</h1><p>${words}</p><button>Log in</button></body>`,
-    'c-root-signed~account-menu-390': `<body><h1>Fresh water, delivered</h1><p>${words}</p><button>Log out</button></body>`,
-  };
-  const states: State[] = [
-    { name: 'a-detail-view~pause-business-390', base: 'a-detail-view-390', label: 'Pause business', kind: 'state', added: ['Pause Bukal Water Station?'], steps: [{ click: 'Pause business' }] },
-    { name: 'a-detail-pause~cancel-390', base: 'a-detail-pause-390', label: 'Cancel', kind: 'state', added: ['Pause business'], steps: [{ click: 'Cancel' }] },
-    { name: 'c-root-signed~account-menu-390', base: 'c-root-signed-390', label: 'Account menu', kind: 'overlay', added: ['Log out'] },
-  ];
-  const m = mergeTwins(['a-detail-view-390', 'a-detail-pause-390', 'c-root-guest-390'], states, n => pages[n] ?? '');
-  assert.deepEqual(m.map(x => [x.name, x.to]), [['a-detail-pause-390', 'a-detail-view~pause-business-390']]);
-});
-
-import { diffItems, looksData } from '../designdiff';
-test('design diff: the app\'s own records (numbers, repeated rows) are data, listed apart and not counted', () => {
-  const it = (text: string) => ({ text, cls: 'muted', x: 0, w: 10, h: 10, font: 'F', size: 14, weight: '400', color: 'c', align: 'start', bg: 'b', radius: '0px', box: null });
-  const d = diffItems({ items: [it('Title'), it('Export')] }, { items: [it('Title'), it('System · 19 Nov, 7:16 PM'), it('role: staff'), it('role: staff'), it('Search activity')] });
-  assert.deepEqual(d.filter(x => !x.data).map(x => x.line), ['missing in app: "Export"', 'extra in app: "Search activity"']);
-  assert.equal(d.filter(x => x.data).length, 3);
-  assert.ok(looksData('D-6 · 26 Nov') && !looksData('Log out'));
-});
-
-import { styleCheck, driftLine, fixTaskText, designStylesheets } from '../stylecheck';
-test('style check: classes and tokens compared by style, not position or data; a page overriding a class is named', () => {
-  const root = tmp(), ref = path.join(root, 'ref'), app = path.join(root, 'audit');
-  fs.mkdirSync(ref); fs.mkdirSync(app);
-  const it = (text: string, cls: string, o: Record<string, unknown> = {}) => ({ text, cls, x: 0, w: 10, h: 10, font: '"Fira Sans", sans-serif', size: 14, weight: '400', color: 'c', align: 'start', bg: 'b', radius: '0px', box: null, ...o });
-  const put = (dir: string, name: string, items: unknown[]) => fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ items }));
-  for (const id of ['c-a', 'c-b', 'c-c']) put(ref, `${id}-390`, [it('Save', 'btn p', { bg: 'teal' }), it('Hi', 'muted')]);
-  put(app, 'c-a-390', [it('Save', 'btn p', { bg: 'white', x: 99 }), it('Juan Cruz', 'muted'), it('Juan Cruz', 'muted')]);
-  put(app, 'c-b-390', [it('Save', 'btn p', { bg: 'white' }), it('Hi', 'muted')]);
-  put(app, 'c-c-390', [it('Save', 'btn p', { bg: 'white' }), it('Hi', 'muted', { size: 12 })]);
-  fs.writeFileSync(path.join(ref, 'screens.json'), JSON.stringify({ tokens: { '--primary': '#0A5C68', '--bad': '#B42318' } }));
-  fs.mkdirSync(path.join(root, 'src')); fs.writeFileSync(path.join(root, 'src', 'styles.css'), ':root{--primary: #0a5c68; --bad: red}');
-  fs.mkdirSync(path.join(root, 'node_modules')); fs.writeFileSync(path.join(root, 'node_modules', 'x.css'), ':root{--bad:#B42318}');
-  const r = styleCheck(root, ref, app);
-  assert.equal(r.screens, 3);
-  assert.deepEqual(r.tokens, [{ name: '--bad', design: '#B42318', app: 'red' }], 'case is not a difference; dependencies are not the app');
-  assert.deepEqual(r.drifts.map(driftLine), [
-    '.btn.p at 390: bg is white, the design has teal (3 places, e.g. c-a, c-b, c-c)',
-    '.muted at 390: size is 12 on c-c, the design has 14 (right elsewhere: a page rule overrides it)',
-  ], 'position and text (x, other records) are not compared');
-  fs.writeFileSync(path.join(ref, 'c-a-390.css'), '.btn.p{background:teal}\n.muted{font-size:14px}');
-  fs.writeFileSync(path.join(ref, 'c-b-390.css'), '.btn.p{background:teal}');
-  const css = designStylesheets(ref, root);
-  assert.equal(fs.readFileSync(css[0], 'utf8'), '.btn.p{background:teal}\n.muted{font-size:14px}\n', 'one stylesheet per width, rules once');
-  const text = fixTaskText(r, { report: 'style-check.md', css }, 'cli.js', root);
-  assert.match(text, /style-check .* ONCE/); assert.match(text, /Do not take screenshots/); assert.match(text, /--bad: the app has red, the design has #B42318: fixed/);
-});
-
-import { declaredProps } from '../stylecheck';
-test('style check: only what the design\'s rule for a class sets is that class\'s look', () => {
-  const d = declaredProps('.muted { color: var(--ink2); }\n.m .who { font-size: 13.5px; }\n.btn:hover { color: red }\n.num, .tnum { font-variant-numeric: tabular-nums; }\n.inp.ph { color: grey }');
-  assert.deepEqual(d.map(x => [x.classes.join('.'), [...x.props].join(',')]), [['muted', 'color'], ['who', 'size'], ['inp.ph', 'color']], 'hover and a numeric font setting are not looks of the class');
 });
 
 import { parseFound, TASK_APPEND as TA } from '../claude';

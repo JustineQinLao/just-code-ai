@@ -40,8 +40,7 @@ export interface Task {
   chatAt?: number;            // 💬 Chat: when it was last used (the history list's order)
   chat?: boolean;             // 💬 Chat: a conversation in the project folder; never on the board, no commit, checks, review or merge
   quick?: boolean;            // ⚡ Quick: runs at once in the workspace; no checks, no AI review (Finish or Discard after)
-  designFix?: number;   // a Fix to match task (from the style check or picked screens): reviewed lightly
-  init?: boolean | 'design' | 'fixdesign';  // a JustCode setup run: true = describe the project, 'design' = DESIGN.md from the code, 'fixdesign' = compare the app with a design source and add the fix tasks
+  init?: boolean | 'design';  // a JustCode setup run: true = describe the project, 'design' = DESIGN.md from the code
   allow?: string[];           // tools pre-approved for this task's session
   images?: string[];          // pasted screenshots, absolute paths under .justcode/attachments/<id>/
   files?: string[];           // files or URLs attached to this task as its basis (listed in its brief)
@@ -61,9 +60,6 @@ export interface Task {
   costSeen?: Record<string, number>; // the last running total seen per Claude session id (see spent())
   costUsd?: number;           // estimated cost of the task's sessions and reviews so far (API pricing; plans are not billed per task)
   found?: { title: string; description: string }[];   // problems a test or audit task found (its ```fixes block): offered as fix tasks
-  output?: 'artifact';        // the result is a page published as a claude.ai artifact (not a code change)
-  artifactUrl?: string;       // its link, once published
-  publishing?: boolean;       // JustCode is publishing the page now (interactive claude in a terminal)
   archived?: boolean;
   dependsOn?: string[];      // task ids that must be done before Run all starts this one
   outside?: OutsideFile[];    // files Claude changed outside the project folder (another repo); committed there on Finish
@@ -118,6 +114,11 @@ export class Store {
       const b = JSON.parse(text);
       const tasks = (b.tasks ?? []) as any[];
       for (const t of tasks) if (t && (t.where as string) === 'root') t.where = 'direct'; // renamed once
+      // Fix to match and artifact pages are gone: their old tasks load and run as plain tasks.
+      for (const t of tasks) if (t) {
+        if (t.init === 'fixdesign') delete t.init;
+        for (const k of ['designFix', 'output', 'artifactUrl', 'publishing']) delete t[k];
+      }
       for (const t of tasks) if ((t?.review?.issues as unknown[] | undefined)?.some(i => typeof i === 'string')) // plain strings before issue tracking
         t.review.issues = trackIssues(undefined, (t.review.issues as unknown[]).map(String));
       return { sprints: b.sprints ?? [], tasks, rules: Array.isArray(b.rules) ? b.rules : [], queue: Array.isArray(b.queue) ? b.queue : [],
@@ -282,15 +283,6 @@ export class Store {
 
 // Where a new task runs: an explicit choice wins; otherwise justCode.defaultWhere (auto: backlog direct, sprint branch).
 // A remote client (phone) always gets its own branch.
-// What a task produces. 'code' or 'artifact' when the form says so; automatic ('' or missing): an artifact page when the
-// text asks for a mockup, wireframe, prototype or artifact, otherwise a code change.
-export const ARTIFACT_WORDS = /\b(mock-?ups?|wire-?frames?|prototypes?|artifacts?|landing page|design concepts?|style guide)\b/i;
-export function resolveOutput(output: unknown, text: string): 'artifact' | undefined {
-  if (output === 'artifact') return 'artifact';
-  if (output === 'code') return undefined;
-  return ARTIFACT_WORDS.test(text) ? 'artifact' : undefined;
-}
-
 // A whole prompt typed into the title box (common with ⚡ Quick) makes a wall of text on the card. Keep the first
 // sentence or line (at most 80 characters) as the title and move the full text into the description, so nothing is lost.
 export function splitTitle(title: string, description?: string): { title: string; description?: string } {
@@ -308,9 +300,9 @@ export const runsApp = (text: string) =>
   /\b(run|start|serve|launch|spin up|boot|build|deploy)\b[^.\n]{0,60}\b(app|project|site|server|stack|frontend|backend|it)\b/i.test(text) &&
   /\b(so (that )?(i|we) can|for me to|in (the|my|a) browser|to (see|test|try|open|view|check)|locally|up and running)\b/i.test(text);
 
-export function resolveWhere(o: { where?: string; artifact?: boolean; setting?: string; sprintId?: string; remote?: boolean; runApp?: boolean }): 'direct' | 'branch' {
+export function resolveWhere(o: { where?: string; setting?: string; sprintId?: string; remote?: boolean; runApp?: boolean }): 'direct' | 'branch' {
   if (o.remote) return 'branch';
-  if (o.where === 'direct' || o.artifact) return 'direct';
+  if (o.where === 'direct') return 'direct';
   if (o.where === 'branch') return 'branch';
   if (o.runApp) return 'direct';
   if (o.setting === 'direct' || o.setting === 'branch') return o.setting;

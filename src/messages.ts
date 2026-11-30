@@ -5,16 +5,15 @@ import * as os from 'os';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { execFile } from 'child_process';
-import { Store, Task, resolveWhere, runsApp, resolveOutput, splitTitle } from './store';
+import { Store, Task, resolveWhere, runsApp, splitTitle } from './store';
 import { Runner, RunnerSettings } from './runner';
 import * as Out from './outside';
 import * as g from './git';
 import { pluginDir } from './plugin';
-import { transcript, agentLog, archivedLog, artifactUrlIn, claudeBin, claudeEnv, discoverAgents, discoverSkills, savedAgents, sessionLog, slashCommands } from './claude';
+import { transcript, agentLog, archivedLog, claudeBin, claudeEnv, discoverAgents, discoverSkills, savedAgents, sessionLog, slashCommands } from './claude';
 import { Limits } from './limits';
 import { checkHealth, checkSetup, installCommand, projectSetup, SetupState, pluginInstallCommands, playwrightCommand, SUPERPOWERS_FALLBACK } from './setup';
 import * as A from './artifacts';
-import * as DF from './designfix';
 import * as R from './registry';
 import * as Audit from './audit';
 import { writeSprintReport } from './report';
@@ -26,11 +25,9 @@ import { ensureCert, PhoneCert } from './phonecert';
 import { Device, DeviceStore, startPhoneServer, canPhoneMerge, phoneDetail, phoneSteps, phoneMoveError, phoneProjectOk, phoneProjects, phoneLinkUrl, qrSvg, issuePairingCode } from './phone';
 import type * as http from 'http';
 import { startMobileServer, MobileServer } from './server';
-import { newerInstalled } from './version';
 import { hub, phoneDevices, lanIps, loadPhoneToken, newToken, syncPhone } from './phonehost';
 import { BYPASS_TEXT, bin, bypassAllOn, cfg, commandCache, confirm, confirmFor, emit, ensureBypassAll, env, limits, open, overrides, pick, push, q, roots, runner, runnerFor, runners, saved, savingTerms, setCurrent, setting, st } from './host';
 import { fix, recheck } from './setupflow';
-import { publishArtifact, saveArtifactSource } from './artifact-terminal';
 import { sendSteps } from './boardstate';
 import * as App from './app';
 import * as Cleanup from './cleanup';
@@ -95,18 +92,14 @@ export async function handle(m: any, remote = false) {
     case 'addTask': {
       if (!String(m.title ?? '').trim()) return;
       if (m.mode === 'bypassPermissions' && !await bypassGate(remote, bypassAllOn(), confirmBypass)) return;
-      const all = A.loadSources(r.root).map(x => x.id);
-      const picked: string[] | undefined = Array.isArray(m.sources) && m.sources.length < all.length ? m.sources.filter((x: string) => all.includes(x)) : undefined;
-      const output = resolveOutput(m.output, `${m.title}\n${m.description ?? ''}`);
       const named = splitTitle(String(m.title), m.description);
       // A "run it so I can see it" request with Runs in on Automatic: the project folder, outside the sprint (no branch, no merge).
-      const runApp = !m.where && !output && runsApp(`${m.title}\n${m.description ?? ''}`);
+      const runApp = !m.where && runsApp(`${m.title}\n${m.description ?? ''}`);
       // "Run it so I can see it" is not a task: the App button builds and runs the project folder, without Claude.
       if (runApp && !remote && App.detect(r.root)) { void App.start(r.root); emit({ type: 'openApp' }); return; }
       const task = s.addTask({ title: named.title, description: named.description, sprintId: runApp ? undefined : m.sprintId || undefined, agent: m.agent || undefined,
-        mode: m.mode || setting('defaultMode', 'auto'), ...(m.quick ? { quick: true } : {}), where: m.quick ? 'direct' : resolveWhere({ where: m.where, artifact: !!output, setting: setting<string>('defaultWhere', 'auto'), sprintId: m.sprintId, remote, runApp }),
-        output,
-        files: Array.isArray(m.files) && m.files.length ? m.files.map(String) : undefined, sources: picked });
+        mode: m.mode || setting('defaultMode', 'auto'), ...(m.quick ? { quick: true } : {}), where: m.quick ? 'direct' : resolveWhere({ where: m.where, setting: setting<string>('defaultWhere', 'auto'), sprintId: m.sprintId, remote, runApp }),
+        files: Array.isArray(m.files) && m.files.length ? m.files.map(String) : undefined });
       A.logPrompt(r.root, { kind: 'task', text: [task.title, task.description].filter(Boolean).join('\n\n'), taskId: task.id, title: task.title });
       r.audit('task.create', task.id, task.title, who);
       if (m.images?.length) s.updateTask(task.id, { images: saveImages(r.root, task.id, m.images) });
@@ -267,11 +260,6 @@ export async function handle(m: any, remote = false) {
     case 'sendChecks': await r.sendChecks(m.id); return;
     // A command a question asked you to run, run where the task works (its folder, else the project folder), in a
     // terminal you can type into (sudo asks for your password there). Desktop only: the phone page never runs commands.
-    case 'designCompare': {
-      const f = path.join(r.root, '.justcode', 'design', 'audit', 'compare.html');
-      if (!remote && fs.existsSync(f)) void vscode.env.openExternal(vscode.Uri.file(f));
-      return;
-    }
     case 'runCommand': {
       const cmd = String(m.command ?? '').trim();
       if (remote || !cmd || cmd.length > 400 || /\n/.test(cmd)) return;
@@ -288,25 +276,11 @@ export async function handle(m: any, remote = false) {
         if (await confirm(`Discard "${t.title}"? These files are reverted (new ones deleted):\n${fl.join('\n') || '(none)'}`, 'Discard')) await r.discard(m.id, who);
         return;
       }
-      // A Fix to match task comes from a style check: discarded, it is archived (not sent back to To do); Check again
-      // shows what is still different.
-      if (t?.designFix) {
-        if (await confirm(`Discard "${t.title}"? Its branch is deleted and the task is archived (Check again under 🎨 Design shows what still differs).`, 'Discard')) {
-          await r.discard(m.id, who);
-          s.setQueue(s.queue.filter(id => id !== m.id));
-          s.updateTask(m.id, { archived: true });
-        }
-        return;
-      }
       if (t && await confirm(`Discard all work on "${t.title}"? Its branch is deleted and the task goes back to To do.${t.outside?.length ? `\n\nFiles it changed outside the project are left as they are:\n${t.outside.map(o => o.file).join('\n')}` : ''}`, 'Discard')) await r.discard(m.id, who);
       return;
     case 'remotePr': await r.remotePr(m.id); return;
     case 'remote': return handoff(r, t);
     case 'claudeCode': return openInTerminal(r, t, false);
-    case 'publishArtifact':
-      if (!t) return;
-      if (!fs.existsSync(A.artifactFile(r.root, t.id))) { vscode.window.showWarningMessage(`"${t.title}" has no page yet. Message Claude to build it.`); return; }
-      return publishArtifact(r.root, t.id);
     case 'shots': emit({ type: 'shots', id: m.id, images: (t?.review?.screenshots ?? []).flatMap(f => {
       try { return [{ name: path.basename(f), data: `data:image/${f.endsWith('.png') ? 'png' : 'jpeg'};base64,${fs.readFileSync(f).toString('base64')}` }]; } catch { return []; }
     }) }); return;
@@ -320,41 +294,7 @@ export async function handle(m: any, remote = false) {
       if (files.length) { if (remote) hub.emit({ type: 'picked', files }); else emit({ type: 'picked', files }); }
       return;
     }
-    case 'addSource': {
-      let add: A.Source[] = [];
-      if (m.kind === 'url') {
-        const url = await input({ title: 'Add a link as a source', prompt: 'A spec, design, ticket or doc Claude should use as the basis (https://…)', validateInput: v => validLink(v) ? undefined : 'Enter a full http(s) link' });
-        if (url && validLink(url)) {
-          const same = A.loadSources(r.root).find(x => x.kind === 'url' && A.artifactKey(x.ref) === A.artifactKey(url));
-          if (same) {
-            const sp = s.data.sprints.find(x => x.id === m.sprintId);
-            if (sp?.sources && !sp.sources.includes(same.id)) s.updateSprint(sp.id, { sources: [...sp.sources, same.id] });
-            say(`That link is already a source${same.note ? ` ("${same.note}")` : ''}${sp?.sources ? ', now used in this sprint' : ''}.`);
-            return push();
-          }
-          add = [{ id: randomUUID().slice(0, 8), kind: 'url', ref: url.trim() }];
-        }
-      } else {
-        const picked = await pickPaths(r.root, 'Add as source', remote);
-        add = picked.map(f => ({ id: randomUUID().slice(0, 8), kind: fs.statSync(f).isDirectory() ? 'folder' as const : 'file' as const, ref: f }));
-      }
-      if (!add.length) return;
-      const note = await input({ title: 'What is it? (optional)', prompt: 'One line Claude reads before deciding to open it, e.g. "Product spec for v2: roles and permissions"' });
-      A.saveSources(r.root, [...A.loadSources(r.root), ...add.map(a => ({ ...a, note: note?.trim() || undefined }))]);
-      for (const a of add) if (a.kind === 'url' && A.isArtifactLink(a.ref)) A.markRemoved(r.root, a.ref, false);   // added by hand: wanted again
-      // Added while viewing a sprint: that sprint uses it.
-      const sp = s.data.sprints.find(x => x.id === m.sprintId);
-      if (sp?.sources) s.updateSprint(sp.id, { sources: [...sp.sources, ...add.map(a => a.id)] });
-      for (const a of add) if (a.kind === 'url' && A.isArtifactLink(a.ref)) void saveArtifactSource(r.root, a);
-      return push();
-    }
     case 'designFromProject': return designFromProject(r);
-    case 'fixDesign': return fixDesign(r, m.source);
-    case 'designMeasure': {
-      void vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Fix to match: style check (no Claude)' },
-        p => r.designCheck(true, (line: string) => p.report({ message: line })));
-      return;
-    }
     // A test or audit task found problems (its ```fixes block): add them as fix tasks and run them, or not now.
     case 'addFound': {
       if (!t?.found?.length) return;
@@ -365,21 +305,10 @@ export async function handle(m: any, remote = false) {
       return;
     }
     case 'dismissFound': if (t) s.updateTask(t.id, { found: undefined }); return;
-    case 'designFixTask': { const id = r.designFixTask(); if (id) open(id); return; }
-    case 'designScreenTasks': { const ids = r.designScreenTasks((Array.isArray(m.ids) ? m.ids : []).filter((x: unknown): x is string => typeof x === 'string').slice(0, 40)); if (ids.length) say(`Added ${ids.length} screen task${ids.length === 1 ? '' : 's'}.`); return; }
     case 'openJustcodeFile': {
       const f = path.join(r.root, '.justcode', ...String(m.file).split('/').filter(x => x && x !== '..'));
       if (fs.existsSync(f)) void vscode.window.showTextDocument(vscode.Uri.file(f)); else say('Not written yet.');
       return;
-    }
-    case 'designArtifact': {
-      // The design as a page: an artifact task, so it is published, listed under ⧉ Artifacts, and a later run updates
-      // the same link (its title names the page an earlier run published).
-      const task = s.addTask({ title: 'Design system page', description: `A page that shows ${path.join(r.root, '.justcode', 'design', 'DESIGN.md')}: the palette as swatches (light and dark), the type scale, spacing, radius and shadows, and the main components in their states. Use only what DESIGN.md says.`,
-        mode: setting('defaultMode', 'auto'), output: 'artifact', where: resolveWhere({ artifact: true, setting: setting<string>('defaultWhere', 'auto'), remote }) });
-      r.audit('task.create', task.id, task.title, who);
-      await r.run(task.id);
-      return open(task.id);
     }
     case 'designPick': {
       try {
@@ -392,7 +321,7 @@ export async function handle(m: any, remote = false) {
           if (!f) return;
           D.installDesign(r.root, fs.readFileSync(f, 'utf8'), { source: 'file', url: f });
         } else D.installDesign(r.root, await D.fetchDesign(pick.label), { source: 'awesome-design-md', name: pick.label, url: D.rawUrl(pick.label) });
-        say('DESIGN.md saved. UI and artifact tasks will follow it.');
+        say('DESIGN.md saved. UI tasks will follow it.');
       } catch (e: any) { void vscode.window.showErrorMessage(`Could not load designs: ${e.message}`); }
       return push();
     }
@@ -400,11 +329,6 @@ export async function handle(m: any, remote = false) {
       if (await confirm('Remove .justcode/design/DESIGN.md?', 'Remove')) D.removeDesign(r.root);
       return push();
     case 'showSaveTerminal': (m.sourceId ? savingTerms.get(m.sourceId) : [...savingTerms.values()][0])?.show(); return;
-    case 'saveSourceCopy': {
-      const src = A.loadSources(r.root).find(x => x.id === m.sourceId);
-      if (src) void saveArtifactSource(r.root, src).then(() => push());
-      return;
-    }
     case 'phonePairing': {
       if (remote) return;
       // The code is for this panel only: never through emit(), which also streams to LAN clients of the mobile server.
@@ -501,70 +425,6 @@ export async function handle(m: any, remote = false) {
     }
     case 'openPolicy': loadPolicy(r.root); void vscode.window.showTextDocument(vscode.Uri.file(policyFile(r.root))); return;
     case 'exportAudit': void vscode.commands.executeCommand('justCode.exportAudit'); return;
-    case 'artifactNote': { const e = R.find(r.root, String(m.url)); if (e) R.upsert(r.root, e.url, { note: String(m.note ?? '').trim() || undefined }); return push(); }
-    // Off the Artifacts list for good: its source (and saved copy) go too, and prompts that mention it no longer add it back.
-    case 'removeArtifact': {
-      const e = R.find(r.root, String(m.url));
-      if (!e || remote) return;
-      if (!await confirm(`Remove ${e.title || e.url} from this project's artifacts?${e.kind === 'output' ? ' The page stays on claude.ai.' : ''} Briefs stop listing it, its source and saved copy are deleted, and prompts that mention the link no longer add it back.`, 'Remove')) return;
-      for (const src of A.loadSources(r.root).filter(x => x.kind === 'url' && A.artifactKey(x.ref) === e.url)) {
-        savingTerms.get(src.id)?.dispose();
-        fs.rmSync(A.sourceCopy(r.root, src.id), { recursive: true, force: true });
-        for (const sp of s.data.sprints) if (sp.sources?.includes(src.id)) s.updateSprint(sp.id, { sources: sp.sources.filter(id => id !== src.id) });
-      }
-      A.saveSources(r.root, A.loadSources(r.root).filter(x => !(x.kind === 'url' && A.artifactKey(x.ref) === e.url)));
-      A.markRemoved(r.root, e.url, true);
-      R.remove(r.root, e.url);
-      return push();
-    }
-    case 'useArtifact': {
-      // A registry artifact becomes a project source (once), used by the current sprint when it picks its sources.
-      const e = R.find(r.root, String(m.url));
-      if (!e) return;
-      let src = A.loadSources(r.root).find(x => x.kind === 'url' && A.artifactKey(x.ref) === e.url);
-      if (!src) { src = { id: randomUUID().slice(0, 8), kind: 'url', ref: e.url, note: e.title ?? (e.kind === 'output' ? 'claude.ai artifact a task published' : undefined) }; A.saveSources(r.root, [...A.loadSources(r.root), src]); }
-      const sp = s.data.sprints.find(x => x.id === m.sprintId);
-      if (sp?.sources && !sp.sources.includes(src.id)) s.updateSprint(sp.id, { sources: [...sp.sources, src.id] });
-      emit({ type: 'usedSource', sourceId: src.id });
-      if (!A.hasCopy(r.root, src)) void saveArtifactSource(r.root, src).then(() => push());
-      return push();
-    }
-    case 'refreshArtifact': {
-      const e = R.find(r.root, String(m.url));
-      const src = e && A.loadSources(r.root).find(x => x.kind === 'url' && A.artifactKey(x.ref) === e.url);
-      if (src) void saveArtifactSource(r.root, src).then(() => push());
-      else if (e) say('Use it as a source first: only sources keep a saved copy.');
-      return;
-    }
-    case 'editSource': A.saveSources(r.root, A.loadSources(r.root).map(x => x.id === m.sourceId ? { ...x, note: String(m.note ?? '').trim() || undefined } : x)); return push();
-    case 'sprintSource': {
-      const sp = s.data.sprints.find(x => x.id === m.sprintId);
-      if (!sp) return;
-      const cur = sp.sources ?? A.loadSources(r.root).map(x => x.id);
-      s.updateSprint(sp.id, { sources: m.on ? [...new Set([...cur, m.sourceId])] : cur.filter(id => id !== m.sourceId) });
-      return push();
-    }
-    // Deleting takes a source out of the whole project, so it asks first and names the sprints that use it.
-    case 'removeSource': {
-      const src = A.loadSources(r.root).find(x => x.id === m.sourceId);
-      if (!src) return;
-      const users = s.data.sprints.filter(x => !x.closed && (!x.sources || x.sources.includes(src.id))).map(x => x.name);
-      const label = src.kind === 'url' ? src.ref : path.basename(src.ref);
-      const art = src.kind === 'url' && A.isArtifactLink(src.ref);
-      if (!await confirm(`Delete "${label}" from the project?${users.length ? ` Used in: ${users.join(', ')}.` : ''}${art ? ' Its saved copy goes too, and prompts that mention the link no longer add it back (add it again under 📎 Sources if you need it).' : ''} To stop using it in one sprint only, use Remove from sprint instead.`, 'Delete')) return;
-      savingTerms.get(src.id)?.dispose();   // a save still running stops
-      A.saveSources(r.root, A.loadSources(r.root).filter(x => x.id !== src.id));
-      if (art) { A.markRemoved(r.root, src.ref, true); R.remove(r.root, src.ref); fs.rmSync(A.sourceCopy(r.root, src.id), { recursive: true, force: true }); }
-      for (const sp of s.data.sprints) if (sp.sources?.includes(src.id)) s.updateSprint(sp.id, { sources: sp.sources.filter(id => id !== src.id) });
-      return push();
-    }
-    case 'openSource': {
-      const src = A.loadSources(r.root).find(x => x.id === m.sourceId);
-      if (src?.kind === 'url') void vscode.env.openExternal(vscode.Uri.parse(src.ref));
-      else if (src?.kind === 'file') void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(src.ref));
-      else if (src) void vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(src.ref));
-      return;
-    }
     case 'openArtifact': {
       const f = { brief: A.briefFile, handoff: A.handoffFile, review: A.reviewFile, plan: A.planFile, checks: A.checksLog, transcript: A.transcriptFile,
         setup: (root: string, id: string) => path.join(A.taskDir(root, id), 'setup.log') }[m.which as 'brief' | 'handoff' | 'review' | 'plan' | 'checks' | 'setup' | 'transcript']?.(r.root, m.id) ?? (m.which === 'progress' ? A.progressFile(r.root) : undefined);
@@ -699,36 +559,6 @@ export async function designFromProject(r: Runner) {
   if (running) return open(running.id);
   const task = r.store.addTask({ title: 'Write DESIGN.md from this project\'s UI', description: 'Claude reads the styles, theme and components the code already uses and writes them to .justcode/design/DESIGN.md, so new UI matches. Nothing else changes.',
     mode: 'acceptEdits', where: 'direct', init: 'design', allow: ['Write(.justcode/design/**)', 'Edit(.justcode/design/**)'] });
-  await r.run(task.id);
-  open(task.id);
-}
-
-// 🎨 Design → Fix to match: the first time, one Claude task captures the design and writes how to open each screen in
-// the app; after that (and at its end) the style check runs with no Claude. Fix tasks are added only from 🎨 Design.
-export async function fixDesign(r: Runner, sourceId?: string) {
-  // Fix to match runs JustCode's own steps: an old copy still loaded would run the old ones without a word.
-  const newer = newerInstalled(st.ctx.extensionPath, st.ctx.extension.packageJSON.version);
-  if (newer) {
-    const c = await vscode.window.showWarningMessage(`JustCode ${newer} is installed, but this window still runs ${st.ctx.extension.packageJSON.version}. Reload the window first, so Fix to match uses the new steps.`, { modal: true }, 'Reload window');
-    if (c === 'Reload window') void vscode.commands.executeCommand('workbench.action.reloadWindow');
-    return;
-  }
-  const running = r.store.data.tasks.find(t => t.init === 'fixdesign' && !t.archived && t.status !== 'done');
-  if (running) return open(running.id);
-  // Set up once (design reference and app jobs): from then on Fix to match is the style check, with no Claude.
-  const ready = A.loadSources(r.root).find(s => s.id === sourceId && A.hasCopy(r.root, s));
-  if (ready && r.designReady(A.sourceCopy(r.root, ready.id))) {
-    DF.save(r.root, { sourceId: ready.id, copy: A.sourceCopy(r.root, ready.id), round: 1 });
-    void vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Fix to match: style check (no Claude)' }, p => r.designCheck(true, (line: string) => p.report({ message: line })));
-    return;
-  }
-  const designs = A.loadSources(r.root).filter(s => A.hasCopy(r.root, s) || s.kind === 'folder');
-  const src = designs.find(s => s.id === sourceId) ?? (designs.length === 1 ? designs[0] : undefined);
-  if (!src) { vscode.window.showWarningMessage(designs.length ? 'Pick the design under 🎨 Design → Fix to match.' : 'Add the design under 📎 Sources and press Save copy first.'); return; }
-  // The audit measures the running app: make it the checked-out code first (a fix merged since it was built).
-  if (App.detect(r.root) && !await App.current(r.root, 'Fix to match')) vscode.window.showWarningMessage('Fix to match: the app is not running. The audit will try to start it.');
-  const task = r.store.addTask({ title: 'Set up Fix to match: capture the design and the app', description: `Once: Claude splits ${src.note || src.ref} into screens and states and writes how to open each one in the app. Then JustCode compares the styles itself (no AI); you choose what to fix under 🎨 Design.`,
-    mode: r.defaultMode, where: 'direct', init: 'fixdesign', sources: [src.id], allow: ['Write(.justcode/**)', 'Edit(.justcode/**)'] });
   await r.run(task.id);
   open(task.id);
 }
