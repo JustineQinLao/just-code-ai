@@ -191,6 +191,7 @@ export async function handle(m: any, remote = false) {
       if (typeof m.text !== 'string' || !m.text.trim()) return;
       if (t?.chat) s.updateTask(t.id, { chatAt: Date.now(), ...(t.title === 'New chat' || t.title === 'Chat' && !t.sessionId ? { title: m.text.trim().split('\n')[0].slice(0, 70) } : {}) });
       A.logPrompt(r.root, { kind: 'message', text: m.text.trim(), taskId: m.id, title: t?.title });
+      if (t?.autoContinues || t?.userStopped) s.updateTask(t.id, { autoContinues: undefined, userStopped: undefined });   // your message: it may go on by itself again
       r.audit('task.message', m.id, m.text.trim().slice(0, 200), who);
       await r.say(m.id, withImages(m.text.trim(), r.root, m.id, m.images)); return;
     case 'completions': {

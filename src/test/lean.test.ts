@@ -805,3 +805,45 @@ test('an unstarted old task with no where runs in the project folder', async () 
     assert.equal(st.started.length, 1);
   } finally { st.restore(); r.line.kill(); r.dispose(); }
 });
+
+const failTurn = (s: any, extra: Record<string, unknown> = {}) => { s.state = 'idle'; s.ev.emit('turn', { ok: false, text: '', error: 'Claude stopped: overloaded', sessionId: s.o.sessionId, ...extra }); };
+
+test('a task that stops on an error continues by itself twice, then needs you', async () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    const a = store.addTask({ title: 'A', mode: 'auto', where: 'direct' });
+    await r.run(a.id); await settle();
+    const s = st.started[0].s;
+    failTurn(s); await settle(100);
+    failTurn(s); await settle(100);
+    failTurn(s); await settle(100);
+    const cont = st.sent.filter((x: any) => /Continue the task exactly where you stopped/.test(x.text));
+    assert.equal(cont.length, 2);
+    assert.match(store.task(a.id)!.error ?? '', /needs you/);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('a usage limit does not auto-continue', async () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    const a = store.addTask({ title: 'A', mode: 'auto', where: 'direct' });
+    await r.run(a.id); await settle();
+    failTurn(st.started[0].s, { limit: true }); await settle(40);
+    assert.equal(st.sent.length, 0);
+    assert.equal(store.task(a.id)!.limited, true);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('Stop is never auto-continued', async () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    const a = store.addTask({ title: 'A', mode: 'auto', where: 'direct' });
+    await r.run(a.id); await settle();
+    r.stop(a.id);
+    failTurn(st.started[0].s, { error: 'Interrupted by the user' }); await settle(40);
+    assert.equal(st.sent.length, 0);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});

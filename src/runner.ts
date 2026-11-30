@@ -289,6 +289,7 @@ export class Runner {
     if (!t || this.sessions.get(id)?.open || this.starting.has(id) || t.remote || this.line.has(this.lineOwner(t))) return;
     this.requireLease();
     if (t.noWait) this.store.updateTask(id, { noWait: undefined });
+    if (t.userStopped && !prompt?.startsWith('You stopped before finishing')) this.store.updateTask(id, { userStopped: undefined });
     // Direct by default: a task from before (no where, never started) runs in the project folder, sprint or not.
     if (!t.where && !t.worktree && !t.branch && !t.init) Object.assign(t, this.store.updateTask(id, { where: 'direct' }));
     const block = this.policyBlock(t);
@@ -580,12 +581,30 @@ export class Runner {
       if (o && o.kind !== 'plan') {
         this.sessions.delete(o.id); this.lineFrom.delete(o.id); this.setPhase(o.id);
         if (!error && this.store.task(o.id)?.live) this.store.updateTask(o.id, { live: undefined });
+        // A folder task whose process ended mid-task (no error from you) goes on by itself.
+        if (o.kind === 'task' && this.store.task(o.id)?.live && !/closed/.test(error ?? '') && this.autoContinue(o.id)) return this.changed();
         if (error && this.store.task(o.id)) this.fail(o.id, new Error(error));
       }
       this.changed();
       this.pump();
     });
     return line;
+  }
+
+  // A folder task that stopped on its own (an error, its process ended) goes on by itself, at most twice; then it
+  // waits for you. Never after you pressed Stop, and never for a usage limit (that waits for the reset).
+  autoContinue(id: string, cost?: number) {
+    const t = this.store.task(id);
+    if (!t || t.chat || t.init || !this.onLine(t) || t.userStopped || t.limited || this.d.limits.held()) return false;
+    const n = t.autoContinues ?? 0;
+    if (n >= 2) {
+      this.store.updateTask(id, { error: 'Stopped by itself twice after continuing: needs you. Read its activity, then Resume.', live: undefined, ...(cost !== undefined ? { costUsd: cost } : {}) });
+      this.d.notify('warn', `"${t.title}" stopped by itself again: it needs you.`, id, true);
+      return true;
+    }
+    this.store.updateTask(id, { autoContinues: n + 1, error: undefined, ...(cost !== undefined ? { costUsd: cost } : {}) });
+    setTimeout(() => void this.say(id, 'You stopped before finishing. Continue the task exactly where you stopped.').catch(e => this.fail(id, e)), 500).unref?.();
+    return true;
   }
 
   // Run all's folder task commits on the current branch when its turn ends (the policy's approval rules still apply).
@@ -676,6 +695,7 @@ export class Runner {
   // Ends the session (and Run all's claim on the task). Work stays in the task's folder; Resume continues it.
   stop(id: string) {
     this.store.setQueue(this.store.queue.filter(q => q !== id));
+    if (this.store.task(id)) this.store.updateTask(id, { userStopped: true });
     const s = this.sessions.get(id);
     this.sessions.delete(id);
     const t = this.store.task(id);
@@ -709,6 +729,7 @@ export class Runner {
       return;
     }
     if (!turn.ok) {
+      if (this.autoContinue(id, cost)) return;
       this.store.updateTask(id, { error: turn.error ?? 'Claude stopped on an error', live: undefined, costUsd: cost });
       this.d.notify('error', `"${t.title}" stopped: ${String(turn.error).slice(0, 200)}`, id);
       return this.pump();
