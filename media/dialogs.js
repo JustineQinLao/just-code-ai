@@ -119,6 +119,7 @@
     if (!d.open) d.showModal();
     return d;
   }
+  JC.dialog = dialog;   // for the dialogs defined after this file's main block (📊 Overview)
 
   function newSprint() {
     let name, goal;
@@ -462,3 +463,23 @@ window.addEventListener('message', ({ data: m }) => {
   el.textContent = `Saved ✓${m.resumed ? ` · resumed ${m.resumed} task(s)` : ''} `;
   clearTimeout(el._t); el._t = setTimeout(() => { el.textContent = ''; }, 3000);
 });
+
+// 📊 Overview: where the project is (no Claude call): sprints with progress bars, tasks with no sprint, finished work,
+// cost, and .justcode/state.md as written by Claude or JustCode.
+JC.overviewDialog = function () {
+  const o = JC.S.overview || { sprints: [], loose: { done: 0, total: 0, pct: 0, cost: 0 }, timeline: [], total: 0, state: '' };
+  const bar = r => JC.h('div', { class: 'ovrow' },
+    JC.h('div', { class: 'row' }, JC.h('b', {}, r.name), r.goal ? JC.h('span', { class: 'muted small' }, ` · ${r.goal}`) : '', JC.h('span', { class: 'grow' }),
+      JC.h('span', { class: 'small' }, `${r.done}/${r.total} · ${r.pct}% · $${r.cost.toFixed(2)}`),
+      r.endState ? JC.h('span', { class: `small ${r.endState === 'fail' ? 'err' : 'muted'}`, title: r.endNote || '' }, r.endState === 'pass' ? ' · ✓ checked' : r.endState === 'fail' ? ' · ✗ check failed' : ' · checking…') : ''),
+    JC.h('div', { class: 'bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(r.pct) }, JC.h('i', { class: 'seg done', style: `flex:${r.pct}` }), JC.h('i', { class: 'seg todo', style: `flex:${100 - r.pct}` })));
+  const rows = [...o.sprints, ...(o.loose.total ? [o.loose] : [])];
+  const when = ms => new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  JC.dialog('Overview',
+    JC.h('p', { class: 'muted small' }, `Total spent: $${o.total.toFixed(2)} (tasks, chats and planning).`),
+    rows.length ? JC.h('div', { class: 'ovlist' }, rows.map(bar)) : JC.h('p', { class: 'muted' }, 'No tasks yet.'),
+    JC.h('h4', {}, 'Project summary'),
+    o.state ? JC.h('pre', { class: 'ovstate' }, o.state) : JC.h('p', { class: 'muted small' }, 'No .justcode/state.md yet: it is written the first time the project\'s Claude starts, or by Set up project.'),
+    JC.h('h4', {}, 'Finished'),
+    o.timeline.length ? JC.h('ul', { class: 'small' }, o.timeline.map(t => JC.h('li', {}, JC.h('span', { class: 'muted' }, when(t.doneAt), ' '), t.title))) : JC.h('p', { class: 'muted small' }, 'Nothing finished yet.'));
+};

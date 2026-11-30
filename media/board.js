@@ -203,6 +203,7 @@
         (n => q.queued.length && n.length ? [' · ', h('a', { href: '#', title: 'Run all goes on without these; open the first', onclick: e => { e.preventDefault(); JC.openTask(n[0].id); } }, `${n.length} need${n.length === 1 ? 's' : ''} you`)] : '')(tasks.filter(t => lane(t) === 'needs')),
         q.queued.length ? btn('Stop queue', () => post('cancelQueue'), 'ghost') : '') : '',
       showArchived ? btn('Showing archived ×', () => { showArchived = false; render(); }, 'ghost') : '',
+      btn('📊 Overview', () => JC.overviewDialog(), 'ghost', 'Where the project is: each sprint\'s progress and cost, what was finished, and the project summary'),
       !REMOTE ? btn('💬 Chat', () => post('openChat'), 'ghost', 'Talk to Claude in the project folder: no task, checks, review or merge') : '',
       !REMOTE ? (a => {
         const building = a.busy || a.state === 'building', stopped = !building && (a.state === 'stopped' || !a.state);

@@ -60,7 +60,7 @@ const EXERCISE = `async () => {
     if (!document.querySelector('#drawer').innerText.includes('late activity marker')) errs.push('late activity not shown until clicked again');
     JC.closeTask();
   } catch (e) { errs.push('late activity: ' + e.message); }
-  for (const d of ['settings', 'report', 'guide', 'designDialog', 'moreMenu', 'agentMap', 'newSprint']) await run(d, () => { document.querySelector('#dlg').open && document.querySelector('#dlg').close(); return JC[d](); });
+  for (const d of ['settings', 'report', 'overviewDialog', 'guide', 'designDialog', 'moreMenu', 'agentMap', 'newSprint']) await run(d, () => { document.querySelector('#dlg').open && document.querySelector('#dlg').close(); return JC[d](); });
   await run('history', () => { document.querySelector('#dlg').close(); JC.historyDialog(); window.postMessage({ type: 'history', items: [] }, '*'); });
   // A session opened from history shows its transcript when it arrives (not "Loading…" for ever).
   try {

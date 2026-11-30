@@ -1,3 +1,4 @@
+import { overview } from './report';
 import { mobileMessage, bypassGate, canEnableBypassAll, DialogHub, makePhoneBoard, confirmBypassFor, remoteConfirm, remoteInput, remotePaths, validLink } from './bridge';
 import * as vscode from 'vscode';
 import * as fs from 'fs';
@@ -52,7 +53,7 @@ export const phoneState = () => {
       // What status.js lane() reads, so the phone sorts cards exactly like the board.
       lt: { run: l.run, phase: l.phase, reviewing: l.reviewing, error: t.error, conflicts: t.conflicts, remote: t.remote, limited: t.limited, quick: t.quick, reply: t.reply ? 1 : 0, where: t.where, directFiles: t.directFiles,
         review: t.review && { state: t.review.state, attempts: t.review.attempts, extraRounds: t.review.extraRounds, hold: t.review.hold }, checks: t.checks && { state: t.checks.state } } };
-  }), settings: { review: { maxAttempts: setting('maxReviews', 3) } } };
+  }), settings: { review: { maxAttempts: setting('maxReviews', 3) } }, overview: r ? overview(r.store.data) : undefined };
 };
 
 export async function phoneAct(m: any, via = 'phone'): Promise<string | void> {

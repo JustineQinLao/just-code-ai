@@ -78,3 +78,19 @@ export async function writeSprintReport(root: string, sprint: Sprint, tasks: Tas
   fs.writeFileSync(file, sprintReport(root, sprint, tasks, merges));
   return file;
 }
+
+// 📊 Overview: where the project is. Each sprint's progress and cost, the tasks with no sprint, finished work newest
+// first, the whole cost, and .justcode/state.md as the project's own summary. No Claude call: board data only.
+export interface OverviewRow { name: string; goal?: string; done: number; total: number; pct: number; cost: number; endState?: string; endNote?: string }
+export function overview(board: { tasks: Task[]; sprints: Sprint[]; plannerCostUsd?: number }, stateMd?: string) {
+  const work = board.tasks.filter(t => !t.archived && !t.chat && !t.init);
+  const row = (name: string, l: Task[], s?: Sprint): OverviewRow => {
+    const done = l.filter(t => t.status === 'done').length;
+    return { name, goal: s?.goal, done, total: l.length, pct: l.length ? Math.round(done / l.length * 100) : 0,
+      cost: Math.round(l.reduce((n, t) => n + (t.costUsd ?? 0), 0) * 100) / 100, endState: s?.endState, endNote: s?.endNote };
+  };
+  const sprints = board.sprints.filter(s => work.some(t => t.sprintId === s.id)).map(s => row(s.name, work.filter(t => t.sprintId === s.id), s));
+  const timeline = work.filter(t => t.status === 'done' && t.doneAt).sort((a, b) => b.doneAt! - a.doneAt!).slice(0, 30).map(t => ({ title: t.title, doneAt: t.doneAt! }));
+  const total = Math.round((board.tasks.reduce((n, t) => n + (t.costUsd ?? 0), 0) + (board.plannerCostUsd ?? 0)) * 100) / 100;
+  return { sprints, loose: row('Not in a sprint', work.filter(t => !t.sprintId)), timeline, total, state: stateMd ?? '' };
+}

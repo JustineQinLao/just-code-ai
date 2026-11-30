@@ -926,3 +926,33 @@ test('the project setup task runs in the project session and fills state.md', as
     assert.equal(store.task(t.id)!.status, 'done');
   } finally { st.restore(); r.line.kill(); r.dispose(); }
 });
+
+test('overview handles an empty board', async () => {
+  const { overview } = await import('../report');
+  const o = overview({ tasks: [], sprints: [] });
+  assert.deepEqual(o.sprints, []);
+  assert.equal(o.loose.total, 0); assert.equal(o.loose.pct, 0);
+  assert.equal(o.total, 0); assert.deepEqual(o.timeline, []);
+});
+
+test('overview percent and cost per sprint, timeline newest first', async () => {
+  const { overview } = await import('../report');
+  const T = (o: any): any => ({ mode: 'auto', created: 1, status: 'todo', ...o });
+  const board: any = { sprints: [{ id: 's1', name: 'Shop', goal: 'sell', endState: 'pass', endNote: 'test pass' }], tasks: [
+    T({ id: 'a', title: 'A', sprintId: 's1', status: 'done', costUsd: 0.5, doneAt: 10 }),
+    T({ id: 'b', title: 'B', sprintId: 's1', status: 'done', costUsd: 0.25, doneAt: 20 }),
+    T({ id: 'c', title: 'C', sprintId: 's1', costUsd: 0.25 }),
+    T({ id: 'd', title: 'D', status: 'done', costUsd: 1, doneAt: 5 }),
+    T({ id: 'e', title: 'Chat', chat: true, costUsd: 9 }) ] };
+  const o = overview(board, '# Project state\n## Next\n- C');
+  assert.equal(o.sprints[0].name, 'Shop'); assert.equal(o.sprints[0].done, 2); assert.equal(o.sprints[0].total, 3); assert.equal(o.sprints[0].pct, 67);
+  assert.equal(o.sprints[0].cost, 1); assert.equal(o.sprints[0].endState, 'pass');
+  assert.equal(o.loose.done, 1); assert.equal(o.loose.pct, 100);
+  assert.deepEqual(o.timeline.map(x => x.title), ['B', 'A', 'D']);
+  assert.equal(o.total, 11);
+  assert.match(o.state, /## Next/);
+  const board_js = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'board.js'), 'utf8');
+  assert.match(board_js, /📊 Overview/);
+  const phone = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'phonepage.ts'), 'utf8');
+  assert.match(phone, / is done/); assert.match(phone, / needs you/);
+});

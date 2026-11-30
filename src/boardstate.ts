@@ -1,3 +1,5 @@
+import { overview } from './report';
+import { readState } from './state';
 import { mobileMessage, bypassGate, canEnableBypassAll, DialogHub, makePhoneBoard, confirmBypassFor, remoteConfirm, remoteInput, remotePaths, validLink } from './bridge';
 import * as vscode from 'vscode';
 import * as fs from 'fs';
@@ -53,6 +55,7 @@ export function post() {
     skills: discoverSkills(r.root, setting('personalSetup', false)),
     sources: A.loadSources(r.root).map(x => ({ ...x, artifact: x.kind === 'url' && A.isArtifactLink(x.ref), copy: A.hasCopy(r.root, x), savedAt: savedAt(r.root, x), saving: savingTerms.has(x.id), asking: askingTerms.has(x.id) })),
     registry: R.load(r.root),
+    overview: overview(r.store.data, readState(r.root)),
     phone: { on: setting('phoneServer', false), days: setting<number>('phoneTokenDays', 7), devices: phoneDevices.list().filter(d => d.expires > Date.now()).map(({ hash: _, ...d }) => d) },
     policy: (() => { const l = loadPolicy(r.root), day = new Date(); day.setHours(0, 0, 0, 0);
       return { ...l, file: policyFile(r.root), denials: Audit.read(r.root, { since: day.getTime(), event: 'policy.deny' }).slice(-50) }; })(),
