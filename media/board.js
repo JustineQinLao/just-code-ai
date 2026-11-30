@@ -235,7 +235,9 @@
         parts.filter(([, , c]) => c).map(([id, , c]) => h('i', { class: `seg ${id}`, style: `flex:${c}` }))),
       h('span', { class: 'muted small' }, `${done} of ${tasks.length} done`),
       (b => b ? h('span', { class: `small cost${b.max && b.spent >= b.max ? ' err' : ''}`, title: 'Estimated cost of this sprint\'s tasks and reviews, against maxCostUsd.sprint in .justcode/policy.json' }, `$${b.spent.toFixed(2)}${b.max ? ` / $${b.max}` : ''}`) : '')(sprintBudget(sp.id)),
+      sp.endState ? h('span', { class: `small ${sp.endState === 'fail' ? 'err' : 'muted'}`, title: sp.endNote || '' }, sp.endState === 'running' ? 'checking…' : sp.endState === 'pass' ? '✓ checked' : '✗ check failed') : '',
       h('div', { class: 'spacer' }),
+      done && sp.endState !== 'running' ? btn('✓ Check feature', () => post('checkFeature', { sprintId: sp.id }), 'ghost small', 'Runs the tests once and one review of this whole sprint by Claude (at most one fix round each), then updates .justcode/state.md. Only when you press it.') : '',
       !REMOTE ? btn('Report', () => post('sprintReport', { sprintId: sp.id }), 'ghost small', 'Export this sprint\'s report (tasks, merges, cost, audit highlights, artifacts) to .justcode/reports') : ''));
   }
 

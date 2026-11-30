@@ -61,3 +61,20 @@ export function stateCommands(md: string): { test?: string; build?: string; star
   }
   return out;
 }
+
+// The sections JustCode can know from the board, rewritten with no Claude call (Direct mode: nothing else runs).
+// What this is, Commands, Key places and anything Claude or you wrote stay as they are.
+const BOARD_SECTIONS = ['Current milestone', 'Done recently', 'Next', 'Known problems'];
+export function refreshState(root: string, board: { tasks: Task[]; sprints: Sprint[] }) {
+  const cur = readState(root);
+  if (!cur) { ensureState(root, board); return; }
+  const fresh = buildState(root, board);
+  const section = (md: string, h: string) => new RegExp(`## ${h}\\n[\\s\\S]*?(?=\\n## |$)`).exec(md)?.[0];
+  let out = cur.trimEnd() + '\n';
+  for (const h of BOARD_SECTIONS) {
+    const now = section(fresh, h)!.trimEnd();
+    const was = section(out, h);
+    out = was ? out.replace(was, now) : `${out}\n${now}\n`;
+  }
+  try { fs.writeFileSync(stateFile(root), out); } catch { /* read-only */ }
+}

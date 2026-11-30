@@ -375,6 +375,21 @@
           "default": 80000,
           "minimum": 20000,
           "description": "The project session (chat, planning and folder tasks share it) starts fresh from .justcode/state.md once its context passes this many tokens, or after a pause longer than Claude's prompt cache lives."
+        },
+        "justCode.featureEnd": {
+          "type": "string",
+          "enum": [
+            "off",
+            "tests",
+            "review"
+          ],
+          "default": "off",
+          "enumDescriptions": [
+            "Direct: nothing more runs; JustCode updates .justcode/state.md itself (no Claude).",
+            "Run the project's test and build commands once; Claude is asked once only if they fail.",
+            "Tests, then one review of the whole feature by Claude, each with at most one fix round."
+          ],
+          "description": "What runs when Run all finishes a feature (a sprint, or the tasks you queued). Any time, ✓ Check feature runs tests and a review on demand."
         }
       }
     },

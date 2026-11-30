@@ -428,7 +428,7 @@ const endSetup = async (testCmd: string, review = false) => {
   const S = await import('../state');
   fs.mkdirSync(path.join(root, '.justcode'), { recursive: true });
   fs.writeFileSync(S.stateFile(root), `# Project state\n\n## Commands\n- test: ${testCmd}\n- build: (unknown)\n`);
-  const store = new Store(root), r = runner(store, [], { ...leanSettings, review: { auto: review }, checkTimeoutMinutes: 1 }), st = stubSessions();
+  const store = new Store(root), r = runner(store, [], { ...leanSettings, featureEnd: review ? 'review' : 'tests', review: { auto: review }, checkTimeoutMinutes: 1 }), st = stubSessions();
   const sp = store.addSprint('Cart');
   const t = store.addTask({ title: 'Cart page', mode: 'auto', where: 'direct', sprintId: sp.id, startHead: sh('rev-parse', 'HEAD').toString().trim() });
   store.updateTask(t.id, { status: 'done', doneAt: Date.now() });
@@ -506,7 +506,7 @@ test('cost proof: 5 folder tasks, a plan and a chat start one session, no per-ta
   const Ch = await import('../checks');
   fs.mkdirSync(path.join(root, '.justcode'), { recursive: true });
   fs.writeFileSync(S.stateFile(root), '# Project state\n\n## Commands\n- test: node -e "process.exit(0)"\n');
-  const store = new Store(root), r = runner(store, [], { ...leanSettings, review: { auto: true }, checkTimeoutMinutes: 1 }), st = stubSessions();
+  const store = new Store(root), r = runner(store, [], { ...leanSettings, featureEnd: 'review', review: { auto: true }, checkTimeoutMinutes: 1 }), st = stubSessions();
   const calls = { review: 0, check: 0, testRuns: 0 };
   r.review = async () => { calls.review++; }; r.check = async () => { calls.check++; return 'pass'; };
   const orig = Ch.runChecks;
@@ -628,7 +628,7 @@ test('F5: a review turn that failed is not reported as a pass', async () => {
 
 test('F6: the loose-task feature end reviews only what this Run all finished', async () => {
   const { root, sh } = repo();
-  const store = new Store(root), r = runner(store, [], leanSettings);
+  const store = new Store(root), r = runner(store, [], { ...leanSettings, featureEnd: 'tests' });
   let got: any[] = [];
   r.endFeature = async (_k: string, done: any[]) => { got = done; };
   const old = store.addTask({ title: 'Old', mode: 'auto', where: 'direct', startHead: 'aaaa' });
@@ -733,4 +733,51 @@ test('F12: planning refuses read-looking commands that write (find -delete, sed 
   for (const c of ['find . -name x -delete', 'find . -exec rm {} ;', 'sed -n 1p -i a.txt', 'git branch -D main', 'git diff --output=x']) assert.match(g('Bash', { command: c }) ?? '', /read-only/, c);
   assert.equal(g('Bash', { command: 'find src -name "*.ts"' }), undefined);
   r.dispose();
+});
+
+// ---- phase 2: Direct by default ----
+
+test('featureEnd off: Run all adds no Claude call and refreshes state.md', async () => {
+  const { root } = repo();
+  const S = await import('../state');
+  fs.mkdirSync(path.join(root, '.justcode'), { recursive: true });
+  fs.writeFileSync(S.stateFile(root), '# Project state\n\n## What this is\nMine.\n\n## Commands\n- test: node -e "process.exit(0)"\n\n## Next\n(none)\n');
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    const a = store.addTask({ title: 'Only task', mode: 'auto', where: 'direct' });
+    r.runAll([a.id]); await settle();
+    fs.writeFileSync(path.join(root, 'x.txt'), 'x');
+    st.turn(st.started[0].s); await settle(60);
+    assert.equal(store.task(a.id)!.status, 'done');
+    assert.equal(lineTexts(st).length, 1, 'only the task itself');
+    const md = fs.readFileSync(S.stateFile(root), 'utf8');
+    assert.match(md, /## Done recently\n- Only task/);
+    assert.match(md, /## What this is\nMine\./);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('refreshState keeps hand-written sections', async () => {
+  const S = await import('../state');
+  const { root } = repo();
+  fs.mkdirSync(path.join(root, '.justcode'), { recursive: true });
+  fs.writeFileSync(S.stateFile(root), '# Project state\n\n## What this is\nHand.\n\n## Key places\n- src/: code\n\n## Next\n- old\n');
+  const store = new Store(root);
+  store.addTask({ title: 'New next', mode: 'auto' });
+  S.refreshState(root, store.data);
+  const md = fs.readFileSync(S.stateFile(root), 'utf8');
+  assert.match(md, /Hand\./); assert.match(md, /- src\/: code/);
+  assert.match(md, /## Next\n- New next/); assert.doesNotMatch(md, /- old/);
+});
+
+test('checkFeature runs tests and one review on demand', async () => {
+  const { store, r, st, sp } = await endSetup('node -e "process.exit(0)"');
+  try {
+    const base = r.d.settings; r.d.settings = () => ({ ...base(), featureEnd: 'off' });
+    const done = r.checkFeature(sp.id);
+    await settle(40);
+    assert.match(lineTexts(st)[0] ?? '', /Review the whole feature/);
+    st.turn(st.started[0].s, '```review\npass\n```'); await settle(40);
+    st.turn(st.started[0].s, 'updated'); await done;
+    assert.equal(store.sprint(sp.id)!.endState, 'pass');
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
 });

@@ -1,6 +1,6 @@
 import * as g from './git';
 import * as C from './checks';
-import { readState, stateCommands } from './state';
+import { readState, stateCommands, refreshState } from './state';
 import type { TurnEnd } from './session';
 import type { Runner } from './runner';
 
@@ -26,12 +26,25 @@ export const featureEndMethods = {
     this.endRunning.add(key);
     this.endPending.delete(key);
     this.endSince.delete(key);
-    try { await this.endFeature(key, tasks.filter(t => t.status === 'done')); }
+    const mode = this.d.settings().featureEnd ?? 'off';
+    // Direct (the default): nothing more runs. JustCode only brings state.md's Done / Next up to date (no Claude).
+    if (mode === 'off') { try { refreshState(this.root, this.store.data); } finally { this.endRunning.delete(key); } return; }
+    try { await this.endFeature(key, tasks.filter(t => t.status === 'done'), mode); }
     catch (e: any) { this.d.notify('error', `Feature end: ${e.message}`); }
     finally { this.endRunning.delete(key); }
   },
 
-  async endFeature(this: Runner, key: string, done: { title: string; startHead?: string; startedAt?: number }[]) {
+  // ✓ Check feature (you pressed it): tests, one review, state.md, whatever the setting says.
+  async checkFeature(this: Runner, sprintId: string | undefined) {
+    const key = sprintId ?? LOOSE;
+    if (this.endRunning.has(key)) return;
+    const done = this.store.data.tasks.filter(t => !t.archived && !t.chat && !t.init && (t.sprintId ?? LOOSE) === key && t.status === 'done');
+    if (!done.length) throw new Error('Nothing is done in this feature yet.');
+    this.endRunning.add(key);
+    try { await this.endFeature(key, done, 'review'); } finally { this.endRunning.delete(key); }
+  },
+
+  async endFeature(this: Runner, key: string, done: { title: string; startHead?: string; startedAt?: number }[], mode: 'tests' | 'review' = 'review') {
     const sprint = key ? this.store.sprint(key) : undefined, name = sprint?.name ?? 'Run all';
     if (sprint) this.store.updateSprint(key, { endState: 'running', endNote: undefined });
     const base = [...done].sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0)).find(t => t.startHead)?.startHead;
@@ -50,7 +63,7 @@ export const featureEndMethods = {
     }
     if (fails.length) notes.push(`${fails.map(f => f.name).join(' and ')} still failing`);
     else if (checks.length) notes.push(`${checks.map(c => c.name).join(' and ')} pass`);
-    if (this.d.settings().review.auto && base) {
+    if (mode === 'review' && base) {
       this.setPhase(FEATURE_END, `Reviewing ${name}…`);
       const ask = `Review the whole feature "${name}": \`git diff ${base}..HEAD\` plus uncommitted changes. Report only real breakage: failing tests, errors, crashes, ` +
         'broken flows, security holes. Not style or naming. End with a block ```review\npass``` or ```review\nfail\n- issue\n```.';

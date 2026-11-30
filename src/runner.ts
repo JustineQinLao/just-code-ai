@@ -54,6 +54,7 @@ export interface RunnerSettings {
   personalSetup: boolean;   // load the user's own Claude setup (plugins, skills, MCP, memory) in tasks: ~7k more tokens per request
   taskEffort: string; plannerModel: string; plannerEffort: string; subagents: boolean;
   freshAfterTokens: number;
+  featureEnd?: 'off' | 'tests' | 'review';   // what runs when Run all finishes a feature: nothing (Direct), tests, or tests + one review
   rolloverTokens?: number;  // the project session starts fresh from .justcode/state.md past this much context
   cacheMinutes?: number;    // how long Claude's prompt cache lives: 60 on a subscription, 5 with an API key
   checks: string;           // 'auto', '' (off) or commands, one per line

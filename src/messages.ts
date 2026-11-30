@@ -425,6 +425,9 @@ export async function handle(m: any, remote = false) {
       push();
       return;
     case 'phoneRevoke': phoneDevices.save(phoneDevices.list().filter(d => m.id !== 'all' && d.id !== m.id)); r.audit('phone.action', undefined, `revoked ${m.id === 'all' ? 'all devices' : `device …${m.id}`}`, 'user'); return;
+    case 'checkFeature':
+      await r.checkFeature(m.sprintId);
+      return;
     case 'sprintReport': {
       const sp = s.sprint(m.sprintId);
       if (sp) void vscode.window.showTextDocument(vscode.Uri.file(await writeSprintReport(r.root, sp, s.data.tasks)));
