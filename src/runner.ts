@@ -498,7 +498,7 @@ export class Runner {
   }
 
   // Folder tasks and chats run in the project session; branch tasks and setup runs keep their own.
-  onLine(t: Task) { return !!t.chat || (t.where === 'direct' && !t.init); }
+  onLine(t: Task) { return !!t.chat || t.where === 'direct'; }   // setup runs in the folder too, so it knows the project after
   lineOwner(t: Task): Owner { return t.chat ? { kind: 'chat', id: t.id } : { kind: 'task', id: t.id }; }
 
   makeLine() {
@@ -630,7 +630,9 @@ export class Runner {
       const sources = A.sprintSources(A.loadSources(this.root), t.sprintId ? this.store.data.sprints.find(x => x.id === t.sprintId) : undefined);
       const brief = A.writeBrief(this.root, task, sources, title);
       const envNote = C.setupNote(this.root, this.root);
-      first = taskMessage(task, brief, [envNote, prompt].filter(Boolean).join('\n\n') || undefined);
+      // A setup run (describe the project, DESIGN.md from the code) also writes the project's state.md cheat sheet.
+      const init = t.init === 'design' ? designFromCodeBody() : t.init ? `${setupSkillBody()}\n\nAlso write .justcode/state.md in its headings (What this is, Commands with the real test/build/start commands, Key places, Current milestone, Done recently, Next, Known problems).` : '';
+      first = taskMessage(task, [brief, init].filter(Boolean).join('\n\n'), [envNote, prompt].filter(Boolean).join('\n\n') || undefined);
     }
     if (this.line.busy) {
       const cur = this.line.owner, curTitle = cur && cur.kind !== 'plan' ? this.store.task(cur.id)?.title : 'planning';

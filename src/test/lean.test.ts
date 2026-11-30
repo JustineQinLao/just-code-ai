@@ -912,3 +912,17 @@ test('an old fixdesign task runs as a plain task', async () => {
     assert.equal(store.task('old1')!.status, 'review');
   } finally { st.restore(); r.line.kill(); r.dispose(); }
 });
+
+test('the project setup task runs in the project session and fills state.md', async () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    const t = store.addTask({ title: 'Set up this project for Claude', mode: 'auto', where: 'direct', init: true });
+    await r.run(t.id); await settle();
+    assert.equal(st.started.length, 1);
+    assert.match(st.started[0].first!, new RegExp(`\\[TASK ${t.id}\\]`));
+    assert.match(st.started[0].first!, /state\.md/);
+    st.turn(st.started[0].s); await settle();
+    assert.equal(store.task(t.id)!.status, 'done');
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
