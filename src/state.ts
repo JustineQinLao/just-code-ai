@@ -66,15 +66,17 @@ export function stateCommands(md: string): { test?: string; build?: string; star
 // What this is, Commands, Key places and anything Claude or you wrote stay as they are.
 const BOARD_SECTIONS = ['Current milestone', 'Done recently', 'Next', 'Known problems'];
 export function refreshState(root: string, board: { tasks: Task[]; sprints: Sprint[] }) {
-  const cur = readState(root);
-  if (!cur) { ensureState(root, board); return; }
+  let cur = '';
+  try { cur = fs.readFileSync(stateFile(root), 'utf8'); } catch { /* none yet */ }
+  if (!cur.trim()) { ensureState(root, board); return; }
   const fresh = buildState(root, board);
-  const section = (md: string, h: string) => new RegExp(`## ${h}\\n[\\s\\S]*?(?=\\n## |$)`).exec(md)?.[0];
-  let out = cur.trimEnd() + '\n';
+  // A section runs from its heading (also a reworded one: "## Done recently (last 10)") to the next "## ".
+  const find = (md: string, h: string) => new RegExp(`^## ${h}\\b[^\\n]*\\r?\\n[\\s\\S]*?(?=^## |(?![\\s\\S]))`, 'm').exec(md)?.[0];
+  let out = cur.replace(/\r\n/g, '\n').trimEnd() + '\n';
   for (const h of BOARD_SECTIONS) {
-    const now = section(fresh, h)!.trimEnd();
-    const was = section(out, h);
-    out = was ? out.replace(was, now) : `${out}\n${now}\n`;
+    const now = find(fresh, h)!.trimEnd() + '\n\n';
+    const was = find(out, h);
+    out = was ? out.replace(was, () => now) : `${out.trimEnd()}\n\n${now}`;
   }
-  try { fs.writeFileSync(stateFile(root), out); } catch { /* read-only */ }
+  try { fs.writeFileSync(stateFile(root), out.trimEnd() + '\n'); } catch { /* read-only */ }
 }

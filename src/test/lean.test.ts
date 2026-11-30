@@ -966,3 +966,61 @@ test('settings: Direct choices first, isolated-only ones grouped, dead ones gone
   const conf = [pkg.contributes.configuration].flat().reduce((o: any, c: any) => ({ ...o, ...c.properties }), {});
   assert.equal(conf['justCode.plannerEffort'], undefined);
 });
+
+// ---- phase 2 final review findings ----
+
+test('R1: a task added from the phone page stays isolated', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'phonehost.ts'), 'utf8');
+  assert.match(src, /addTask\(\{ title: String\(m\.title\)\.trim\(\), where: resolveWhere\(\{ remote: true \}\)/);
+});
+
+test('R2: Stop step (interrupt) is never auto-continued', async () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    const a = store.addTask({ title: 'A', mode: 'auto', where: 'direct' });
+    await r.run(a.id); await settle();
+    await r.interrupt(a.id);
+    failTurn(st.started[0].s, { error: 'error_during_execution' }); await settle(100);
+    assert.equal(st.sent.length, 0);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('R3: a usage-limit error is never auto-continued', async () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    const a = store.addTask({ title: 'A', mode: 'auto', where: 'direct' });
+    await r.run(a.id); await settle();
+    failTurn(st.started[0].s, { error: "Claude AI usage limit reached|1796000000" }); await settle(100);
+    assert.equal(st.sent.length, 0);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('R4: a task over its budget is stopped, not auto-continued', async () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    const a = store.addTask({ title: 'A', mode: 'auto', where: 'direct' });
+    await r.run(a.id); await settle();
+    failTurn(st.started[0].s, { costUsd: 99 }); await settle(100);
+    assert.equal(st.sent.length, 0);
+    assert.match(store.task(a.id)!.error ?? '', /Budget reached/);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
+
+test('R5: refreshState never cuts a long state.md, keeps $ in titles, and does not duplicate a reworded heading', async () => {
+  const S = await import('../state');
+  const { root } = repo();
+  fs.mkdirSync(path.join(root, '.justcode'), { recursive: true });
+  const long = 'x'.repeat(20_000);
+  fs.writeFileSync(S.stateFile(root), `# Project state\r\n\r\n## What this is\r\n${long}\r\n\r\n## Done recently (last 10)\r\n- old\r\n`);
+  const store = new Store(root);
+  const t = store.addTask({ title: 'Price $$ fix', mode: 'auto' }); store.updateTask(t.id, { status: 'done', doneAt: 5 });
+  S.refreshState(root, store.data); S.refreshState(root, store.data);
+  const md = fs.readFileSync(S.stateFile(root), 'utf8');
+  assert.ok(md.includes(long), 'nothing cut');
+  assert.match(md, /- Price \$\$ fix/);
+  assert.equal((md.match(/## Done recently/g) ?? []).length, 1);
+  assert.match(md, /\n\n## Next/);
+});

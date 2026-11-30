@@ -64,7 +64,7 @@ export async function phoneAct(m: any, via = 'phone'): Promise<string | void> {
   switch (m.type) {
     case 'addTask': {
       if (!String(m.title ?? '').trim()) return 'title required';
-      const task = r.store.addTask({ title: String(m.title).trim(), mode: (setting<string>('defaultMode', 'auto') === 'bypassPermissions' ? 'auto' : setting<string>('defaultMode', 'auto')) as Task['mode'] });
+      const task = r.store.addTask({ title: String(m.title).trim(), where: resolveWhere({ remote: true }), mode: (setting<string>('defaultMode', 'auto') === 'bypassPermissions' ? 'auto' : setting<string>('defaultMode', 'auto')) as Task['mode'] });
       A.logPrompt(r.root, { kind: 'task', text: task.title, taskId: task.id, title: task.title });
       r.audit('task.create', task.id, task.title, 'phone');
       if (m.start) await r.run(task.id);

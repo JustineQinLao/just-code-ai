@@ -577,7 +577,7 @@ export class Runner {
         this.sessions.delete(o.id); this.lineFrom.delete(o.id); this.setPhase(o.id);
         if (!error && this.store.task(o.id)?.live) this.store.updateTask(o.id, { live: undefined });
         // A folder task whose process ended mid-task (no error from you) goes on by itself.
-        if (o.kind === 'task' && this.store.task(o.id)?.live && !/closed/.test(error ?? '') && this.autoContinue(o.id)) return this.changed();
+        if (o.kind === 'task' && this.store.task(o.id)?.live && !/closed/.test(error ?? '') && this.autoContinue(o.id, undefined, error)) return this.changed();
         if (error && this.store.task(o.id)) this.fail(o.id, new Error(error));
       }
       this.changed();
@@ -588,13 +588,16 @@ export class Runner {
 
   // A folder task that stopped on its own (an error, its process ended) goes on by itself, at most twice; then it
   // waits for you. Never after you pressed Stop, and never for a usage limit (that waits for the reset).
-  autoContinue(id: string, cost?: number) {
+  autoContinue(id: string, cost?: number, error?: string) {
     const t = this.store.task(id);
-    if (!t || t.chat || t.init || !this.onLine(t) || t.userStopped || t.limited || this.d.limits.held()) return false;
+    if (!t || t.chat || t.init || !this.onLine(t) || t.userStopped || t.limited || this.d.limits.held() || (error && isLimitError(error))) return false;
+    if (cost !== undefined && cost !== t.costUsd) this.store.updateTask(id, { costUsd: cost });
+    if (this.overBudget(this.store.task(id)!)) return false;   // the budget stops it as usual
     const n = t.autoContinues ?? 0;
     if (n >= 2) {
-      this.store.updateTask(id, { error: 'Stopped by itself twice after continuing: needs you. Read its activity, then Resume.', live: undefined, ...(cost !== undefined ? { costUsd: cost } : {}) });
+      this.store.updateTask(id, { error: 'Stopped by itself twice after continuing: needs you. Read its activity, then Resume.', live: undefined });
       this.d.notify('warn', `"${t.title}" stopped by itself again: it needs you.`, id, true);
+      this.pump();
       return true;
     }
     this.store.updateTask(id, { autoContinues: n + 1, error: undefined, ...(cost !== undefined ? { costUsd: cost } : {}) });
@@ -687,7 +690,10 @@ export class Runner {
     this.store.updateTask(id, { mode: mode as Task['mode'] });
     await this.sessions.get(id)?.setMode(mode);
   }
-  async interrupt(id: string) { await this.sessions.get(id)?.interrupt(); }
+  async interrupt(id: string) {
+    if (this.store.task(id)) this.store.updateTask(id, { userStopped: true });   // you stopped it: never continued by itself
+    await this.sessions.get(id)?.interrupt();
+  }
 
   // Ends the session (and Run all's claim on the task). Work stays in the task's folder; Resume continues it.
   stop(id: string) {
@@ -726,7 +732,8 @@ export class Runner {
       return;
     }
     if (!turn.ok) {
-      if (this.autoContinue(id, cost)) return;
+      if (this.autoContinue(id, cost, turn.error)) return;
+      if (this.checkBudget(id)) return;
       this.store.updateTask(id, { error: turn.error ?? 'Claude stopped on an error', live: undefined, costUsd: cost });
       this.d.notify('error', `"${t.title}" stopped: ${String(turn.error).slice(0, 200)}`, id);
       return this.pump();
