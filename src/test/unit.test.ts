@@ -655,7 +655,7 @@ test('a failed start tells the user once and stays on the card', async () => {
   const store = new Store(root);
   const r = leaseRunner(store, notes);
   r.prepare = async () => { throw new Error('git worktree: fatal: boom'); };
-  const t = store.addTask({ title: 'A', mode: 'auto' });
+  const t = store.addTask({ title: 'A', mode: 'auto', where: 'branch' });
   await r.run(t.id);
   assert.equal(store.task(t.id)!.error, 'git worktree: fatal: boom');
   assert.equal(notes.length, 1);

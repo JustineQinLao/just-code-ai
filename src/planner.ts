@@ -156,7 +156,8 @@ export const plannerMethods = {
   // task = each on its own branch, no sprint; sprint = the sprint rules above. Without it (older panels), as before.
   applyProposals(this: Runner, changes: (RefineResult & { kind: string; apply?: boolean })[], removes: { id: string; apply?: boolean }[], where?: PlanWhere) {
     const noSprint = where === 'current' || where === 'task';
-    const runWhere = where === 'current' ? { where: 'direct' as const } : where ? { where: 'branch' as const } : {};
+    // Sprints run on the current branch too (a group of tasks, no sprint branch): only "task" is isolated (its own branch).
+    const runWhere = where === 'task' ? { where: 'branch' as const } : { where: 'direct' as const };
     const sprintId = noSprint ? undefined : this.plannerTargets.map(id => this.store.task(id)?.sprintId).find(Boolean)
       ?? (this.plannerTargets.length ? undefined : this.store.data.sprints.find(s => s.active && !s.closed)?.id);
     const orderIds: string[] = [];

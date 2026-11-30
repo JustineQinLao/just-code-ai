@@ -289,6 +289,8 @@ export class Runner {
     if (!t || this.sessions.get(id)?.open || this.starting.has(id) || t.remote || this.line.has(this.lineOwner(t))) return;
     this.requireLease();
     if (t.noWait) this.store.updateTask(id, { noWait: undefined });
+    // Direct by default: a task from before (no where, never started) runs in the project folder, sprint or not.
+    if (!t.where && !t.worktree && !t.branch && !t.init) Object.assign(t, this.store.updateTask(id, { where: 'direct' }));
     const block = this.policyBlock(t);
     if (block) {
       this.store.updateTask(id, { error: block });

@@ -781,3 +781,27 @@ test('checkFeature runs tests and one review on demand', async () => {
     assert.equal(store.sprint(sp.id)!.endState, 'pass');
   } finally { st.restore(); r.line.kill(); r.dispose(); }
 });
+
+test('a planned sprint makes folder tasks grouped in the sprint', () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings);
+  r.plannerOthers = []; r.plannerTargets = [];
+  r.applyProposals([{ title: 'A', kind: 'add', apply: true, sprint: 'Shop' }, { title: 'B', kind: 'add', apply: true, sprint: 'Shop' }], [], 'sprint');
+  const ts = store.data.tasks.filter(t => !t.archived);
+  assert.equal(ts.length, 2);
+  assert.ok(ts.every(t => t.where === 'direct' && t.sprintId), JSON.stringify(ts.map(t => [t.where, t.sprintId])));
+  r.dispose();
+});
+
+test('an unstarted old task with no where runs in the project folder', async () => {
+  const { root } = repo();
+  const store = new Store(root), r = runner(store, [], leanSettings), st = stubSessions();
+  try {
+    const sp = store.addSprint('Old');
+    const t = store.addTask({ title: 'Old sprint task', mode: 'auto', sprintId: sp.id });
+    await r.run(t.id); await settle();
+    assert.equal(store.task(t.id)!.where, 'direct');
+    assert.equal(store.task(t.id)!.worktree, undefined);
+    assert.equal(st.started.length, 1);
+  } finally { st.restore(); r.line.kill(); r.dispose(); }
+});
