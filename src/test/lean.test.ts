@@ -956,3 +956,13 @@ test('overview percent and cost per sprint, timeline newest first', async () => 
   const phone = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'phonepage.ts'), 'utf8');
   assert.match(phone, / is done/); assert.match(phone, / needs you/);
 });
+
+test('settings: Direct choices first, isolated-only ones grouped, dead ones gone', () => {
+  const d = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'dialogs.js'), 'utf8');
+  assert.match(d, /field\('featureEnd'/);
+  assert.match(d, /'Isolated tasks only'/);
+  assert.doesNotMatch(d, /field\('(plannerEffort|freshSessionTokens)'/);
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
+  const conf = [pkg.contributes.configuration].flat().reduce((o: any, c: any) => ({ ...o, ...c.properties }), {});
+  assert.equal(conf['justCode.plannerEffort'], undefined);
+});

@@ -205,10 +205,9 @@
         field('model', 'Claude model', models(s.taskModel), 'Chat, planning, tasks and reviews all use it, so the project session keeps its memory.'),
         field('taskEffort', 'Task thinking', effort(s.taskEffort)),
         field('reviewEffort', 'Reviewer thinking', effort(s.review.effort)),
-        field('plannerEffort', 'Planner thinking', effort(s.plannerEffort)),
         field('allowSubagents', 'Subagents in tasks', sel(s.subagents, [[false, 'Off (saves the most tokens)'], [true, 'On (they run on Haiku)']])),
         field('maxReviews', 'Review rounds before it waits for you', sel(s.review.maxAttempts, [1, 2, 3, 4, 5].map(n => [n, String(n)]))),
-        field('autoReview', 'AI review', sel(s.review.auto, [[true, 'On: review every finished task'], [false, 'Off']])),
+        field('autoReview', 'AI review of each isolated task', sel(s.review.auto, [[true, 'On'], [false, 'Off']])),
         field('autoMerge', 'Merge automatically after review', sel(s.review.autoMerge, [[false, 'Off'], [true, 'On (not critical ones)']])),
         field('mergeIfReviewCannotRun', 'When the review cannot run (twice)', sel(s.review.mergeIfCannotRun, [[true, 'Merge anyway (with automatic merging)'], [false, 'Wait for me']])),
         field('idleMinutes', 'Close idle Claude processes after (minutes)', JC.h('input', { type: 'number', min: 1, value: s.idleMinutes })),
@@ -220,13 +219,16 @@
         field('reviewTriage', 'Review size', sel(s.review.triage, [[true, 'Fit to the change (saves tokens)'], [false, 'Always the full reviewer']]), 'Docs-only: no review. Small, non-sensitive: lighter model.'),
         field('superpowers', 'superpowers plugin in sessions', sel(s.superpowers, [[true, 'On (when installed)'], [false, 'Off: saves tokens on every step']])),
         field('personalSetup', 'Your personal Claude setup in tasks', sel(s.personalSetup, [[false, 'Off: project setup only (saves ~7k tokens per step)'], [true, 'On: plugins, skills, MCP, memory']])),
-        field('freshSessionTokens', 'Fresh session for fixes above (tokens of context)', JC.h('input', { type: 'number', min: 0, step: 10000, value: s.freshAfterTokens }), '0 = never. Fix rounds then start from the brief, handoff and review notes.')
+        field('featureEnd', 'When Run all finishes a feature', sel(s.featureEnd || 'off', [['off', 'Nothing more (Direct: cheapest)'], ['tests', 'Run the tests once'], ['review', 'Tests + one review by Claude']]), 'Any time, ✓ Check feature on a sprint runs tests and a review.')
     ];
     build();
-    const MAIN = ['defaultMode', 'maxParallel', 'model', 'maxReviews', 'autoMerge', 'checks'];
+    const MAIN = ['defaultMode', 'model', 'featureEnd', 'notifications'];
+    // Only tasks you mark Isolated (own branch, own Claude, reviewed and merged) use these.
+    const ISO = ['maxParallel', 'autoReview', 'reviewEffort', 'maxReviews', 'autoMerge', 'mergeIfReviewCannotRun', 'checks', 'checksCustom', 'folderSetup', 'setupCustom', 'reviewTriage'];
     dialog('Settings',
       JC.h('div', { class: 'grid' }, MAIN.map(k => els[k])),
-      JC.h('details', { class: 'adv' }, JC.h('summary', {}, 'More settings'), JC.h('div', { class: 'grid' }, Object.keys(els).filter(k => !MAIN.includes(k)).map(k => els[k]))),
+      JC.h('details', { class: 'adv' }, JC.h('summary', {}, 'More settings'), JC.h('div', { class: 'grid' }, Object.keys(els).filter(k => !MAIN.includes(k) && !ISO.includes(k)).map(k => els[k]))),
+      JC.h('details', { class: 'adv' }, JC.h('summary', {}, 'Isolated tasks only'), JC.h('p', { class: 'muted small' }, 'Used only by tasks you run as Isolated (own branch, own Claude, reviewed, merged).'), JC.h('div', { class: 'grid' }, ISO.filter(k => els[k]).map(k => els[k]))),
       JC.h('details', { class: 'adv' }, JC.h('summary', {}, 'More: always-allowed rules and API key'),
       JC.h('label', { class: 'blk' }, JC.h('span', {}, `Always allowed in ${JC.S.roots.find(r => r.path === JC.S.root)?.name ?? 'this project'}`),
         rules = JC.h('textarea', { rows: 4, placeholder: 'One rule per line, e.g. Bash(npm run:*)' }, (JC.S.board.rules || []).join('\n')),
@@ -240,12 +242,11 @@
         const lines = el => el.value.split('\n').map(x => x.trim()).filter(Boolean);
         JC.post('settings', { values: {
           defaultMode: f.defaultMode.value, notifications: f.notifications.value, maxParallel: +f.maxParallel.value, model: f.model.value.trim(),
-          taskEffort: f.taskEffort.value, reviewEffort: f.reviewEffort.value, plannerEffort: f.plannerEffort.value, allowSubagents: f.allowSubagents.value === 'true', maxReviews: +f.maxReviews.value, autoReview: f.autoReview.value === 'true', autoMerge: f.autoMerge.value === 'true', mergeIfReviewCannotRun: f.mergeIfReviewCannotRun.value === 'true',
+          taskEffort: f.taskEffort.value, reviewEffort: f.reviewEffort.value, featureEnd: f.featureEnd.value, allowSubagents: f.allowSubagents.value === 'true', maxReviews: +f.maxReviews.value, autoReview: f.autoReview.value === 'true', autoMerge: f.autoMerge.value === 'true', mergeIfReviewCannotRun: f.mergeIfReviewCannotRun.value === 'true',
           idleMinutes: Math.max(1, +f.idleMinutes.value || 10), allowedTools: lines(f.allowedTools),
           checks: f.checks.value === 'auto' ? 'auto' : f.checks.value === 'off' ? '' : f.checksCustom.value.trim(),
           folderSetup: f.folderSetup.value === 'auto' ? 'auto' : f.folderSetup.value === 'off' ? '' : f.setupCustom.value.trim(),
           reviewTriage: f.reviewTriage.value === 'true', personalSetup: f.personalSetup.value === 'true', superpowers: f.superpowers.value === 'true',
-          freshSessionTokens: Math.max(0, +f.freshSessionTokens.value || 0),
         } });
         JC.post('rules', { rules: lines(rules) });
         JC.$('#mode').dataset.set = '';

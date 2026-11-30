@@ -160,27 +160,6 @@
           "default": true,
           "description": "Size each review to the change: documentation-only diffs pass without a reviewer, small changes outside sensitive code use the lighter model, everything else the full reviewer."
         },
-        "justCode.plannerEffort": {
-          "type": "string",
-          "enum": [
-            "",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max"
-          ],
-          "enumDescriptions": [
-            "The model's default",
-            "Fastest, fewest thinking tokens",
-            "",
-            "",
-            "",
-            ""
-          ],
-          "default": "low",
-          "description": "How much the planner thinks."
-        },
         "justCode.allowSubagents": {
           "type": "boolean",
           "default": false,
