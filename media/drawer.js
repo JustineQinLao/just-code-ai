@@ -265,7 +265,7 @@
       let title, desc;
       return [
         JC.h('dl', { class: 'kv' },
-          JC.h('dt', {}, 'Runs in'), JC.h('dd', {}, t.where === 'direct' && !t.init ? 'Workspace (no branch)' : t.branch ? `Own branch ${t.branch}` : 'Own branch, merged when done'),
+          JC.h('dt', {}, 'Runs in'), JC.h('dd', {}, t.where === 'direct' && !t.init ? 'Project folder (the project\'s Claude)' : t.branch ? `Isolated: ${t.branch}` : 'Isolated, merged when done'),
           JC.h('dt', {}, 'Permissions'), JC.h('dd', {}, t.status === 'done' ? JC.modeName(t.mode) : JC.h('select', { 'aria-label': 'Permissions', onchange: e => JC.post('setMode', { id: t.id, mode: e.target.value }), disabled: !!JC.S.settings?.bypassAll, title: JC.S.settings?.bypassAll ? 'Bypass all is on: every task runs with Bypass permissions' : undefined },
             JC.MODES.map(([v, l, d]) => { const no = (JC.S.policy?.policy.forbidModes || []).includes(v); return JC.h('option', { value: v, title: no ? 'Forbidden by this project\'s policy (.justcode/policy.json, forbidModes)' : d, disabled: no, selected: (JC.S.settings?.bypassAll ? 'bypassPermissions' : t.mode) === v }, no ? `${l} (policy)` : l); })),
             t.modeNote ? JC.h('span', { class: 'warn' }, ` ${t.modeNote}`) : ''),

@@ -847,3 +847,15 @@ test('Stop is never auto-continued', async () => {
     assert.equal(st.sent.length, 0);
   } finally { st.restore(); r.line.kill(); r.dispose(); }
 });
+
+test('Direct by default: sprint and unset tasks run in the project folder; only an explicit branch is isolated', async () => {
+  const { resolveWhere } = await import('../store');
+  assert.equal(resolveWhere({ remote: true }), 'branch', 'phone tasks stay isolated (phone safety)');
+  assert.equal(resolveWhere({ sprintId: 's' }), 'direct');
+  assert.equal(resolveWhere({ setting: 'auto', sprintId: 's' }), 'direct');
+  assert.equal(resolveWhere({ where: 'branch' }), 'branch');
+  const composer = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'composer.js'), 'utf8');
+  assert.match(composer, /▶ Run now/);
+  assert.doesNotMatch(composer, /⚡ Quick/);
+  assert.match(composer, /Isolated \(costly/);
+});

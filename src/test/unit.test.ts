@@ -1128,7 +1128,7 @@ test('Store migrates where: root to direct', () => {
 
 test('resolveWhere: explicit wins, setting decides otherwise, remote is always a branch', () => {
   assert.equal(resolveWhere({}), 'direct');
-  assert.equal(resolveWhere({ sprintId: 's' }), 'branch');
+  assert.equal(resolveWhere({ sprintId: 's' }), 'direct');   // sprints run on the current branch (Direct)
   assert.equal(resolveWhere({ setting: 'branch' }), 'branch');
   assert.equal(resolveWhere({ setting: 'direct', sprintId: 's' }), 'direct');
   assert.equal(resolveWhere({ where: 'direct', sprintId: 's' }), 'direct');

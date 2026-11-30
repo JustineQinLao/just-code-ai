@@ -166,7 +166,7 @@
     else if (st?.ready && !init.done && !init.running && !initLater[S.root]) out.push(h('div', { class: 'banner info' }, h('div', { class: 'grow' }, h('b', {}, 'This project is not set up for Claude yet. '),
       'Claude reads the code, asks a few questions, and writes .justcode/project.md and DESIGN.md.'),
       btn('Set up project', () => post('initialize'), 'primary'), btn('Later', () => { initLater[S.root] = true; remember(); render(); }, 'ghost', 'Hide for this project. The "Not set up" label at the top still sets it up.')));
-    if (st?.ready && !S.guideSeen) out.push(h('div', { class: 'banner info' }, h('b', {}, 'New here? '), 'Add a task above and press ⌘/Ctrl+Enter. Claude works on its own branch; you answer on the card and merge when it passes review.',
+    if (st?.ready && !S.guideSeen) out.push(h('div', { class: 'banner info' }, h('b', {}, 'New here? '), 'Add a task above and press ⌘/Ctrl+Enter. The project\'s Claude works in your project folder; you answer on the card, and Finish commits it.',
       btn('2-minute guide', () => JC.guide(), 'ghost'), btn('Got it', () => { S.guideSeen = true; post('guideSeen'); render(); }, 'ghost')));
     $('#banners').replaceChildren(...out);
   }
@@ -245,7 +245,7 @@
   function renderLanes() {
     const tasks = visible();
     if (!S.board.tasks.some(t => !t.archived)) {
-      $('#lanes').replaceChildren(h('div', { class: 'empty' }, h('b', {}, 'No tasks yet'), h('p', {}, 'Type what you want above. ⚡ Quick runs it now; Add puts it in To do. Or ✦ Plan a bigger goal with Claude.'),
+      $('#lanes').replaceChildren(h('div', { class: 'empty' }, h('b', {}, 'No tasks yet'), h('p', {}, 'Type what you want above. ▶ Run now sends it to Claude; Add puts it in To do for ▶ Run all. Or ✦ Plan a bigger goal with Claude.'),
         btn('✦ Plan with Claude', () => (S.planner ? JC.openPlanner() : JC.planDialog([], undefined, false)), 'primary')));
       return;
     }

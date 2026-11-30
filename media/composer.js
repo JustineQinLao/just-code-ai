@@ -139,7 +139,7 @@
     const ag = $('#agent'), cur = ag.value;
     ag.replaceChildren(h('option', { value: '' }, 'Default'), ...JC.S.agents.map(a => h('option', { value: a.name, title: a.description }, `${a.name}${a.scope === 'user' ? ' (yours)' : ''}`)));
     ag.value = JC.S.agents.some(a => a.name === cur) ? cur : '';
-    if (!$('#where').dataset.set) { $('#where').value = ['direct', 'branch'].includes(JC.S.settings.defaultWhere) ? JC.S.settings.defaultWhere : ''; $('#where').dataset.set = '1'; }
+    if (!$('#where').dataset.set) { $('#where').value = JC.S.settings.defaultWhere === 'branch' ? 'branch' : 'direct'; $('#where').dataset.set = '1'; }
     if (!$('#mode').dataset.set) { $('#mode').value = JC.S.settings.defaultMode; $('#mode').dataset.set = '1'; }
     const sp = $('#sprintSel'), sc = sp.value, active = JC.S.board.sprints.find(s => s.active && !s.closed);
     sp.replaceChildren(h('option', { value: '' }, 'Backlog'), ...JC.S.board.sprints.filter(s => !s.closed).map(s => h('option', { value: s.id }, s.name)));
@@ -167,16 +167,16 @@
         if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addTask(e.metaKey || e.ctrlKey); }
       }, onpaste: pasteImages })),
       btn('Details ▾', () => toggleMore(), '', 'Details, a "Done when" checklist, files, sprint'),
-      btn('⚡ Quick', () => addTask(true, true), '', 'Run now in your workspace: no branch, no checks, no AI review. Then Finish (commit) or Discard. For questions and small edits.'),
-      btn('Add', () => addTask(false), 'primary', 'Adds to To do: its own branch or the workspace, checked and reviewed. ⌘/Ctrl+Enter adds and runs it.')),
+      btn('▶ Run now', () => addTask(true), '', 'Sends it to the project\'s Claude now, in your project folder. Then Finish (commit) or Discard.'),
+      btn('Add', () => addTask(false), 'primary', 'Adds to To do. ▶ Run all works through them in the project\'s Claude and commits each. ⌘/Ctrl+Enter adds and runs it.')),
     h('div', { id: 'more', class: 'details' },
       h('label', {}, 'Done when (the reviewer checks each line)',
         h('textarea', { id: 'done', rows: 3, placeholder: 'One check per line, e.g.\nthe toggle persists after a reload\nnpm test passes' })),
       h('label', { title: 'Code change: Claude edits the project. Artifact page: Claude designs one web page (with the frontend-design skill) and JustCode publishes it to claude.ai and puts the link on the card.' }, 'Result',
         h('select', { id: 'output' }, h('option', { value: '' }, 'Automatic'), h('option', { value: 'code' }, 'Code change'), h('option', { value: 'artifact' }, 'Artifact page (link)')),
         h('span', { class: 'small' }, '“mockup”, “prototype”, “landing page” become a page with a link.')),
-      h('label', { title: 'Own branch: an isolated copy you review and merge. Workspace: runs in your checkout, reviewed, then Finish commits its files.' }, 'Runs in',
-        h('select', { id: 'where' }, h('option', { value: '' }, 'Automatic (backlog: workspace, sprint: own branch)'), h('option', { value: 'branch' }, 'Own branch (reviewed, merged)'), h('option', { value: 'direct' }, 'Workspace (reviewed, then Finish)')),
+      h('label', { title: 'Project folder: the project\'s one Claude, on your current branch (cheapest). Isolated: its own branch, copy and Claude, reviewed and merged (costly).' }, 'Runs in',
+        h('select', { id: 'where' }, h('option', { value: 'direct' }, 'Project folder (default)'), h('option', { value: 'branch' }, 'Isolated (costly: own branch, own Claude, reviewed)')),
         h('span', { class: 'small' }, h('span', { id: 'srcpick', class: 'chips' }))),
       h('details', { class: 'adv wide' }, h('summary', {}, 'More options'),
         complete(h('textarea', { id: 'desc', rows: 2, placeholder: 'Goal and details. / skills · @ files · paste screenshots', onpaste: pasteImages })),

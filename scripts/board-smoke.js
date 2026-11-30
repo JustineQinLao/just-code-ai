@@ -130,9 +130,9 @@ const EXERCISE = `async () => {
   try {
     const btnOf = t => [...document.querySelectorAll('#composer .box button')].find(b => b.innerText.includes(t)), title = document.querySelector('#title');
     posts.length = 0; const was = !document.querySelector('#more').hidden; btnOf('Details').click(); out.detailsOpen = was && document.querySelector('#more').hidden; btnOf('Details').click(); out.detailsOpen = out.detailsOpen && !document.querySelector('#more').hidden;
-    title.value = 'smoke quick'; btnOf('Quick').click(); title.value = 'smoke add'; btnOf('Add').click();
-    const adds = posts.filter(m => m.type === 'addTask'); out.addTask = adds.map(m => m.title + (m.quick ? ':quick' : '')).join(',');
-    if (out.detailsOpen !== true || out.addTask !== 'smoke quick:quick,smoke add') errs.push('composer: ' + JSON.stringify([out.detailsOpen, out.addTask]));
+    title.value = 'smoke now'; btnOf('▶ Run now').click(); title.value = 'smoke add'; btnOf('Add').click();
+    const adds = posts.filter(m => m.type === 'addTask'); out.addTask = adds.map(m => m.title + (m.start ? ':start' : '')).join(',');
+    if (out.detailsOpen !== true || out.addTask !== 'smoke now:start,smoke add') errs.push('composer: ' + JSON.stringify([out.detailsOpen, out.addTask]));
   } catch (e) { errs.push('composer: ' + e.message); }
   out.stuckText = [...document.querySelectorAll('article.card')].find(a => a.innerText.includes(stuck.title.slice(0, 20)))?.innerText.slice(0, 300);
   out.toolbarButtons = [...document.querySelectorAll('#toolbar button')].map(b => b.innerText).join(' | ');

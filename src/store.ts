@@ -314,5 +314,5 @@ export function resolveWhere(o: { where?: string; artifact?: boolean; setting?: 
   if (o.where === 'branch') return 'branch';
   if (o.runApp) return 'direct';
   if (o.setting === 'direct' || o.setting === 'branch') return o.setting;
-  return o.sprintId ? 'branch' : 'direct';
+  return 'direct';   // Direct by default, sprints too: only an explicit "branch" (Isolated) gets its own branch
 }
