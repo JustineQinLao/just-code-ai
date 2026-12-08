@@ -1,0 +1,303 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { createHash } from 'crypto';
+import { Session, SessionOptions, TurnEnd, Answer } from './session';
+import { claudeBin, claudeEnv, sessionExists } from './claude';
+import { ControlStore, ControlProject, ControlSprint, contextFor, validateTasks, uid } from './control-store';
+import * as g from './git';
+import * as C from './checks';
+import { loadPolicy, violations } from './policy';
+import { findSecrets, SecretsFound } from './secrets';
+
+const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+export interface AgentSession {
+  steps: Session['steps']; asks: Session['asks']; context: number; open: boolean;
+  on(ev: any, fn: (...args: any[]) => void): unknown;
+  start(prompt?: string): Promise<void>; kill(): void; close(): void; answer(a: Answer): boolean;
+}
+export interface RuntimeDeps { makeSession?: (o: SessionOptions) => AgentSession; bin?: () => string | undefined }
+const samePath = (a: string, b: string) => path.resolve(a) === path.resolve(b);
+const inDir = (base: string, file: string) => { const r = path.relative(base, file); return !r.startsWith('..' + path.sep) && r !== '..' && !path.isAbsolute(r); };
+function resolvedFile(file: string) {
+  let parent = file; const parts: string[] = [];
+  while (!fs.existsSync(parent)) { const up = path.dirname(parent); if (up === parent) return file; parts.unshift(path.basename(parent)); parent = up; }
+  return path.join(fs.realpathSync(parent), ...parts);
+}
+
+// This is a tool-scope guard, not an OS sandbox. Repositories and their approved
+// test scripts are trusted. All unknown shell commands still need SDK permission.
+export function controlGuard(root: string, cwd: string, readOnly: boolean) {
+  return (tool: string, input: Record<string, unknown>): string | undefined => {
+    const pol = loadPolicy(root);
+    if (pol.errors.length) return `Invalid project policy: ${pol.errors.join('; ')}`;
+    const violation = violations(pol.policy, tool, input, cwd);
+    if (violation) return violation;
+    if (!['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'AskUserQuestion'].includes(tool)) return 'This tool is not enabled for the sprint.';
+    if (readOnly && ['Write', 'Edit', 'Bash'].includes(tool)) return 'Sprint planning/review is read-only; use Read, Glob and Grep.';
+    const file = input.file_path ?? input.path;
+    if (typeof file === 'string') {
+      const full = resolvedFile(path.resolve(cwd, file));
+      if (!inDir(fs.realpathSync(cwd), full)) return 'This request is outside the sprint working directory.';
+      const rel = path.relative(cwd, full).split(path.sep);
+      if (rel.includes('.git') || rel.includes('.justcode')) return 'Git internals and JustCode state are managed by the host.';
+    }
+    if (tool === 'Bash') {
+      const command = String(input.command ?? '');
+      if (/\bgit\s+(?:-[^\s]+\s+)*(?:commit|merge|rebase|reset|checkout|switch|push|update-ref|worktree|clean|branch)\b|\.git\b|\.justcode\b/.test(command))
+        return 'JustCode owns Git checkpoints and final merge. Do not change branches, Git internals or service state.';
+    }
+  };
+}
+
+export class ControlRuntime {
+  readonly live = new Map<string, AgentSession>();
+  private controllers = new Map<string, AbortController>();
+  private owners = new Set<string>();
+  private working?: string;
+  private closed = false;
+  constructor(readonly store: ControlStore, private deps: RuntimeDeps = {}) {}
+  private emit() { this.store.events.emit('change'); }
+  view() { return [...this.live].map(([id, session]) => ({ id, steps: session.steps, asks: [...session.asks.values()], context: session.context })); }
+  answer(id: string, answer: Answer) {
+    if (!this.live.get(id)?.answer(answer)) throw new Error('This question has expired or belongs to a different session.');
+  }
+  private leaseFile(p: ControlProject) { return path.join(p.root, '.justcode', 'runner.lock'); }
+  acquire(p: ControlProject) {
+    if (this.owners.has(p.id)) return;
+    const file = this.leaseFile(p);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (fs.existsSync(file)) {
+      const owner = Number(fs.readFileSync(file, 'utf8').trim());
+      let alive = true;
+      try { process.kill(owner, 0); } catch (e: any) { alive = e.code !== 'ESRCH'; }
+      if (alive) throw new Error('This project is owned by another JustCode process. Close its legacy board before starting the sprint.');
+      fs.unlinkSync(file);
+    }
+    fs.writeFileSync(file, String(process.pid), { flag: 'wx', mode: 0o600 });
+    this.owners.add(p.id);
+  }
+  private assertOwner(p: ControlProject) {
+    this.acquire(p);
+    if (fs.readFileSync(this.leaseFile(p), 'utf8').trim() !== String(process.pid)) throw new Error('Project ownership changed. Execution stopped.');
+  }
+  private remaining(p: ControlProject, s: ControlSprint) {
+    const policy = loadPolicy(p.root);
+    if (policy.errors.length) throw new Error(policy.errors.join('; '));
+    if (policy.policy.allowedModels.length && !policy.policy.allowedModels.includes(p.model)) throw new Error('Model is not allowed by the project policy.');
+    if (policy.policy.forbidModes.includes('default')) throw new Error('Project policy forbids the service permission mode.');
+    const caps = [s.budgetUsd > 0 ? s.budgetUsd - s.costUsd : Infinity];
+    const budget = policy.policy.maxCostUsd;
+    if (budget.sprint > 0) caps.push(budget.sprint - s.costUsd);
+    if (budget.project > 0) caps.push(budget.project - p.sprints.reduce((n, x) => n + x.costUsd, 0));
+    // The policy's task cap is also a conservative per-call cap in this workflow.
+    if (budget.task > 0) caps.push(budget.task);
+    const left = Math.min(...caps);
+    if (left <= 0) throw new Error('Budget reached. Raise the sprint/project budget before resuming.');
+    return Number.isFinite(left) ? left : undefined;
+  }
+
+  async turn(p: ControlProject, s: ControlSprint, key: string, cwd: string, prompt: string, readOnly: boolean, sessionId?: string): Promise<TurnEnd> {
+    if (this.closed) throw new Error('Service is stopping.');
+    if (this.live.has(key)) throw new Error('This conversation is already responding.');
+    this.assertOwner(p);
+    await g.exclude(p.root, false);
+    const bin = this.deps.bin?.() ?? claudeBin('');
+    if (!bin) throw new Error('Claude Code was not found. Install/sign in to Claude Code, then try again.');
+    const id = sessionId ?? uid();
+    const session: AgentSession = (this.deps.makeSession ?? (o => new Session(o)))({
+      bin, cwd, sessionId: id, resume: !!sessionId && sessionExists(cwd, id), mode: 'default',
+      model: p.model, effort: p.effort || undefined, isolatedSettings: true,
+      maxBudgetUsd: this.remaining(p, s), tools: readOnly ? ['Read', 'Glob', 'Grep', 'AskUserQuestion'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'AskUserQuestion'],
+      allowed: readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)'],
+      rules: () => [], env: claudeEnv(), idleMs: 60_000, label: `${p.name} / ${s.name}`, readOnly,
+      guard: controlGuard(p.root, cwd, readOnly),
+      append: 'Work only within this project and approved sprint scope. Read applicable CLAUDE.md instructions. JustCode manages Git commits, branches and the final merge. Never commit, merge, switch branches, deploy, or modify .git/.justcode. Do not claim tests passed without evidence. Ask when a required product decision is missing.',
+    });
+    this.live.set(key, session); this.emit();
+    return new Promise<TurnEnd>((resolve, reject) => {
+      let finished = false, result: TurnEnd | undefined, turnError: Error | undefined;
+      let exitTimer: NodeJS.Timeout | undefined;
+      const finish = (error?: Error, result?: TurnEnd) => {
+        if (finished) return; finished = true; clearTimeout(timer); clearTimeout(exitTimer);
+        this.live.delete(key); this.emit();
+        error ? reject(error) : resolve(result!);
+      };
+      const timer = setTimeout(() => { session.kill(); finish(new Error('Claude turn exceeded 30 minutes. Work is preserved.')); }, 30 * 60_000);
+      session.on('change', () => this.emit());
+      session.on('turn', (r: TurnEnd) => {
+        const sid = r.sessionId ?? id; const total = r.costUsd ?? 0; const prior = s.costSeen[sid] ?? 0;
+        s.costUsd += Math.max(0, total - prior); s.costSeen[sid] = Math.max(total, prior);
+        if (key.endsWith(':chat')) s.chat.contextTokens = session.context;
+        this.store.save();
+        result = { ...r, sessionId: sid }; turnError = r.ok ? undefined : new Error(r.error ?? 'Claude did not complete this turn.');
+        // Wait for the old SDK stream to exit before another writer resumes this ID.
+        exitTimer = setTimeout(() => { turnError = new Error('Previous session did not close cleanly. Resume after inspecting its state.'); session.kill(); finish(turnError); }, 6000);
+        session.close();
+      });
+      session.on('exit', (e?: string) => finish(result ? turnError : new Error(e || 'Claude session ended before completing the turn.'), result));
+      session.start(prompt).catch(e => { session.kill(); finish(e); });
+    });
+  }
+
+  async chat(p: ControlProject, s: ControlSprint, text: string) {
+    const key = `${s.id}:chat`;
+    if (this.live.has(key)) throw new Error('Wait for the current reply or stop it before sending another message.');
+    const context = contextFor(p, s), digest = hash(context);
+    const cwd = s.worktree && fs.existsSync(s.worktree) ? s.worktree : p.root;
+    let id = s.chat.sessionId;
+    if (id && (!sessionExists(cwd, id) || (s.chat.contextTokens ?? 0) > 80000 || s.chat.contextHash !== digest)) {
+      s.chat.pastSessions.push(id); id = undefined;
+    }
+    // The complete chat transcript remains on disk. A fresh session uses selected
+    // authoritative memory and a small recent exchange, never all previous history.
+    const recent = s.chat.messages.slice(-4).map(m => `${m.role}: ${m.text.slice(0, 2000)}`).join('\n');
+    s.chat.sessionId = id ?? uid();
+    s.chat.messages.push({ id: uid(), role: 'user', text, at: Date.now() }); this.store.save();
+    const instruction = 'You are the sprint planning conversation. Read-only. When asked to plan, finish with a ```justcode-plan JSON block containing an array of {"title":"...","acceptance":"..."}. Return an ordered, sequential plan, with concrete acceptance criteria. Proposed notes may use a ```justcode-notes JSON array of {"title":"...","body":"...","kind":"decision|constraint|fact|question|discovery|next"}. Suggestions are not confirmed decisions.';
+    try {
+      const r = await this.turn(p, s, key, cwd, `${!id ? `${instruction}\n${context}\nRecent exchange:\n${recent}\n` : ''}\nUser: ${text}`, true, s.chat.sessionId);
+      s.chat.sessionId = r.sessionId; s.chat.contextHash = digest;
+      s.chat.messages.push({ id: uid(), role: 'assistant', text: r.text, at: Date.now() });
+      this.store.event(p, 'Sprint conversation updated', s);
+    } catch (e: any) { s.chat.messages.push({ id: uid(), role: 'error', text: e.message, at: Date.now() }); this.store.save(); throw e; }
+  }
+  queue(p: ControlProject, s: ControlSprint) {
+    validateTasks(s.tasks); contextFor(p, s);
+    if (s.approvedRevision !== s.revision) throw new Error('Approve the current plan before running.');
+    if (s.state === 'merged' || s.state === 'running' || s.state === 'ready') throw new Error('This sprint cannot be queued in its current state.');
+    if (!C.checksFor(p.root, p.checks).length) throw new Error('Configure at least one verification command for this project first.');
+    this.acquire(p); this.remaining(p, s);
+    s.state = 'queued'; s.error = undefined;
+    this.store.event(p, 'Sprint queued for sequential execution', s); this.pump();
+  }
+  pause(p: ControlProject, s: ControlSprint) {
+    if (s.state === 'merged') throw new Error('A merged sprint cannot be paused.');
+    s.state = 'paused'; this.controllers.get(s.id)?.abort();
+    for (const [key, session] of this.live) if (key.startsWith(s.id + ':')) session.kill();
+    this.store.event(p, 'Paused by you; work and checkpoints preserved', s);
+  }
+  private pump() {
+    if (this.closed || this.working) return;
+    for (const p of this.store.data.projects) {
+      const s = p.sprints.find(x => x.state === 'queued'); if (!s) continue;
+      this.working = s.id;
+      void this.execute(p, s).catch(e => {
+        if (s.state !== 'paused') { s.state = 'blocked'; s.error = String(e.message); this.store.event(p, s.error, s); }
+      }).finally(() => { this.working = undefined; this.controllers.delete(s.id); this.pump(); });
+      return;
+    }
+  }
+  private ensureRunning(s: ControlSprint) { if (s.state !== 'running' || this.closed) throw new Error('Sprint paused.'); }
+  private async checkpoint(p: ControlProject, s: ControlSprint, title: string) {
+    this.ensureRunning(s); this.assertOwner(p);
+    await g.commitAll(s.worktree!, `feat: ${title.slice(0, 180)}`, true);
+    return g.git(s.worktree!, ['rev-parse', 'HEAD']);
+  }
+  private async verify(p: ControlProject, s: ControlSprint, signal: AbortSignal) {
+    const checks = C.checksFor(s.worktree!, p.checks);
+    if (!checks.length) throw new Error('No verification commands found. Configure project checks.');
+    s.phase = 'Running verification'; this.store.save();
+    const r = await C.runChecks(checks, s.worktree!, claudeEnv(), 10 * 60_000, signal);
+    this.ensureRunning(s); s.checks = r.results; this.store.save();
+    return r.results.length === checks.length && r.results.every(x => x.ok);
+  }
+  private async review(p: ControlProject, s: ControlSprint, from: string, to: string) {
+    s.phase = 'Reviewing changes'; this.store.save();
+    const diff = await g.git(s.worktree!, ['diff', '--no-ext-diff', '--no-color', '--stat', `${from}..${to}`]);
+    // Reviewer reads changed files; complete diff is stored inside the worktree,
+    // outside .justcode, only as prompt content when small enough.
+    const full = await g.git(s.worktree!, ['diff', '--no-ext-diff', '--no-color', `${from}..${to}`]);
+    if (full.length > 180000) throw new Error('Sprint diff exceeds the review context limit. Split the sprint before continuing.');
+    const result = await this.turn(p, s, `${s.id}:review`, s.worktree!, `${contextFor(p, s)}\nReview this exact change for correctness and acceptance criteria. Do not modify files. Checks already ran; inspect source as needed. End with a fenced justcode-review JSON object: {"pass":true,"issues":[]} or {"pass":false,"issues":["specific issue"]}. Missing evidence is not a pass.\n${diff}\n${full}`, true);
+    this.ensureRunning(s); s.review = result.text;
+    const match = /```justcode-review\s*([\s\S]*?)```/.exec(result.text);
+    let report: any; try { report = JSON.parse(match?.[1] ?? ''); } catch { throw new Error('Reviewer returned no valid structured verdict. Resume to retry.'); }
+    if (typeof report.pass !== 'boolean' || !Array.isArray(report.issues) || report.issues.some((x: unknown) => typeof x !== 'string')) throw new Error('Invalid review verdict.');
+    this.store.save(); return { pass: report.pass === true && report.issues.length === 0, issues: report.issues as string[] };
+  }
+  async execute(p: ControlProject, s: ControlSprint) {
+    this.assertOwner(p); s.state = 'running'; s.verifiedHead = undefined; s.verifiedTarget = undefined;
+    await g.exclude(p.root, false);
+    const controller = new AbortController(); this.controllers.set(s.id, controller);
+    s.phase = 'Preparing isolated sprint'; this.store.save();
+    const target = await g.git(p.root, ['rev-parse', '--verify', `refs/heads/${s.target}`]);
+    if (!s.worktree) {
+      s.baseHead = target; s.branch = `jc/control-${s.id}`;
+      s.worktree = path.join(p.root, '.justcode', 'sprints', s.id); this.store.save();
+      await g.git(p.root, ['worktree', 'add', '-b', s.branch, s.worktree, target]);
+    }
+    if (!await g.isWorktree(s.worktree)) throw new Error('Sprint worktree is missing. Restore it before resuming.');
+    if (await g.currentBranch(s.worktree) !== s.branch) throw new Error('Sprint worktree branch changed outside JustCode. Inspect it before resuming.');
+    this.ensureRunning(s);
+    // Setup is an approved part of running this trusted project's checks.
+    if (!await C.setupFolder(p.root, s.worktree, 'auto', claudeEnv(), msg => { s.phase = msg.slice(0, 250); this.emit(); })) throw new Error('Sprint dependency setup failed. Inspect setup output before resuming.');
+    for (const task of s.tasks) {
+      this.ensureRunning(s); if (task.state === 'verified') continue;
+      task.state = 'working'; task.startHead ??= await g.git(s.worktree, ['rev-parse', 'HEAD']);
+      task.sessionId ??= uid(); s.phase = `Implementing: ${task.title}`; this.store.save();
+      let feedback = '';
+      for (let round = 0; round < 3; round++) {
+        const r = await this.turn(p, s, `${s.id}:build`, s.worktree,
+          `${contextFor(p, s)}\nCurrent task: ${task.title}\nDone when: ${task.acceptance}\nImplement only this task. Preserve prior verified tasks. End with a concise factual handoff. Do not commit.\n${feedback}`, false, task.sessionId);
+        task.sessionId = r.sessionId; task.handoff = r.text.slice(-6000); this.ensureRunning(s);
+        if (!await this.verify(p, s, controller.signal)) { feedback = `Fix these verification failures:\n${s.checks.filter(x => !x.ok).map(x => `${x.cmd}\n${x.tail}`).join('\n')}`; continue; }
+        task.endHead = await this.checkpoint(p, s, task.title);
+        const review = await this.review(p, s, task.startHead, task.endHead);
+        if (review.pass) { task.state = 'verified'; this.store.event(p, `Verified checkpoint: ${task.title}`, s); break; }
+        feedback = `Fix these review findings:\n${review.issues.join('\n')}`;
+      }
+      if (task.state !== 'verified') throw new Error(`Checks/review still need work after three attempts: ${task.title}. Inspect and resume.`);
+    }
+    this.ensureRunning(s);
+    const currentTarget = await g.git(p.root, ['rev-parse', `refs/heads/${s.target}`]);
+    if (!await g.isMerged(p.root, currentTarget, s.branch!)) {
+      // Integrate only inside the isolated candidate. This does not merge into the user's target.
+      s.phase = 'Integrating target changes inside the sprint'; this.store.save();
+      try { await g.git(s.worktree, ['merge', '--no-edit', currentTarget]); }
+      catch { throw new Error('Target integration has conflicts in the isolated sprint worktree. Resolve there, then resume. The target is unchanged.'); }
+    }
+    let head = '', feedback = '', passed = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (feedback) {
+        await this.turn(p, s, `${s.id}:build`, s.worktree, `${contextFor(p, s)}\nRepair the final sprint candidate without expanding scope. Do not commit.\n${feedback}`, false);
+        await this.checkpoint(p, s, 'address final sprint verification');
+      }
+      if (!await this.verify(p, s, controller.signal)) { feedback = s.checks.filter(x => !x.ok).map(x => `${x.cmd}\n${x.tail}`).join('\n'); continue; }
+      head = await g.git(s.worktree, ['rev-parse', 'HEAD']);
+      const finalReview = await this.review(p, s, currentTarget, head);
+      if (finalReview.pass) { passed = true; break; }
+      feedback = finalReview.issues.join('\n');
+    }
+    if (!passed) throw new Error(`Final verification still needs work after three attempts: ${feedback.slice(0, 2000)}`);
+    if ((await g.git(s.worktree, ['status', '--porcelain'])).trim()) throw new Error('Sprint worktree changed during final verification. Inspect and resume.');
+    this.ensureRunning(s); s.verifiedHead = head; s.verifiedTarget = currentTarget; s.state = 'ready'; s.phase = 'Ready for your final merge approval';
+    this.store.event(p, 'Sprint verified; final merge awaits your approval', s);
+  }
+  async diff(p: ControlProject, s: ControlSprint) {
+    if (!s.worktree || !s.baseHead) return '';
+    return (await g.git(s.worktree, ['diff', '--no-ext-diff', '--no-color', s.verifiedTarget ?? s.baseHead])).slice(0, 300000);
+  }
+  async merge(p: ControlProject, s: ControlSprint, head: string, target: string) {
+    this.assertOwner(p);
+    if (s.state !== 'ready' || !head || head !== s.verifiedHead || target !== s.verifiedTarget || s.approvedRevision !== s.revision)
+      throw new Error('Approve a currently verified sprint candidate.');
+    if (await g.git(s.worktree!, ['rev-parse', 'HEAD']) !== head || await g.git(p.root, ['rev-parse', `refs/heads/${s.target}`]) !== target) {
+      s.state = 'blocked'; s.error = 'Source or target moved. Resume to revalidate before approving again.'; this.store.save(); throw new Error(s.error);
+    }
+    if ((await g.git(s.worktree!, ['status', '--porcelain'])).trim()) throw new Error('Sprint has uncommitted changes.');
+    if (await g.currentBranch(p.root) !== s.target) throw new Error(`Switch your project checkout to ${s.target} before merging.`);
+    if ((await g.git(p.root, ['status', '--porcelain'])).trim()) throw new Error('Your target checkout has uncommitted changes. Commit or move them yourself before merging.');
+    const hits = findSecrets(await g.git(s.worktree!, ['diff', '--no-ext-diff', '--unified=0', `${target}..${head}`]));
+    if (hits.length) throw new SecretsFound(hits);
+    this.store.event(p, `You approved final merge ${head.slice(0, 10)} into ${s.target} at ${target.slice(0, 10)}`, s);
+    await g.git(p.root, ['merge', '--ff-only', head]);
+    s.state = 'merged'; s.mergeHead = head; s.phase = 'Merged'; this.store.event(p, 'Sprint merged after your approval', s);
+  }
+  async close() {
+    this.closed = true;
+    for (const p of this.store.data.projects) for (const s of p.sprints) if (s.state === 'running' || s.state === 'queued') this.pause(p, s);
+    for (const session of this.live.values()) session.kill();
+    // Do not release the project lease while child operations may still be stopping.
+    // The next process can reclaim it only after this PID is gone.
+  }
+}

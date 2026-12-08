@@ -21,6 +21,11 @@
   "contributes": {
     "commands": [
       {
+        "command": "justCode.controlCenter",
+        "title": "JustCode: Open Local Control Center",
+        "icon": "$(browser)"
+      },
+      {
         "command": "justCode.open",
         "title": "JustCode: Open Board",
         "icon": "$(project)"

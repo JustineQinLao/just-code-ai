@@ -171,8 +171,10 @@ export class Runner {
     try {
       const owner = fs.readFileSync(file, 'utf8').trim();
       if (owner === mine) { const now = new Date(); fs.utimesSync(file, now, now); return true; }
-      let alive = Date.now() - fs.statSync(file).mtimeMs < LEASE_MS;
-      if (alive) try { process.kill(Number(owner), 0); } catch (e: any) { alive = e.code === 'EPERM'; }
+      // A slow or suspended live owner must not lose its lease just because its
+      // heartbeat is old (the standalone service also uses this ownership file).
+      let alive = true;
+      try { process.kill(Number(owner), 0); } catch (e: any) { alive = e.code !== 'ESRCH'; }
       if (alive) return false;
       fs.rmSync(file, { force: true });
     } catch { /* no lease yet */ }

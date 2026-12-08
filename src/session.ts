@@ -53,6 +53,9 @@ export interface SessionOptions {
   remind?: string;            // added to every message Claude gets (a hook), e.g. the reply style
   append?: string;            // system-prompt append (defaults to the task guidance; the planner uses its own)
   readOnly?: boolean;         // block all edits (the planner never changes code)
+  tools?: string[];           // explicit built-in tool surface for the local control center
+  isolatedSettings?: boolean; // service policy is explicit; do not import editor/user permission settings
+  maxBudgetUsd?: number;
   agent?: string;
   agents?: Record<string, { description: string; prompt: string; tools?: string[]; model?: string }>;
   mcpServers?: Record<string, { type?: 'stdio'; command: string; args?: string[] }>;
@@ -162,10 +165,12 @@ export class Session {
       permissionMode: o.mode as Sdk.PermissionMode,
       // Lets the user switch a running task to Bypass permissions; it does not turn that mode on by itself.
       allowDangerouslySkipPermissions: true,
-      settingSources: settingSources(!!o.personal),
+      settingSources: o.isolatedSettings ? [] : settingSources(!!o.personal),
+      ...(o.tools ? { tools: o.tools } : {}),
+      ...(o.maxBudgetUsd ? { maxBudgetUsd: o.maxBudgetUsd } : {}),
       // Without --chrome a session started by the SDK gets no Claude in Chrome tools, even with the extension connected.
       ...(o.chrome ? { extraArgs: { chrome: null } } : {}),
-      settings: sessionSettings(o.settingsFile) as Sdk.Options['settings'],
+      settings: (o.isolatedSettings ? {} : sessionSettings(o.settingsFile)) as Sdk.Options['settings'],
       ...(o.model ? { model: o.model } : {}),
       ...(o.effort ? { effort: o.effort as Sdk.Options['effort'] } : {}),
       ...(o.readOnly ? { disallowedTools: ['Agent', 'Task', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'EnterPlanMode', 'ExitPlanMode'] } : o.subagents ? {} : { disallowedTools: ['Agent', 'Task'] }),

@@ -1,0 +1,148 @@
+import { test } from 'node:test';
+import * as assert from 'node:assert/strict';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import * as http from 'http';
+import { EventEmitter } from 'events';
+import { ControlService } from '../control-service';
+import { ControlStore, contextFor, uid, validateTasks } from '../control-store';
+import { controlGuard, AgentSession } from '../control-runtime';
+import { startControlServer } from '../control-server';
+import { SessionOptions, Answer } from '../session';
+import * as g from '../git';
+
+async function fixture() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-control-test-')), root = path.join(dir, 'repo'); fs.mkdirSync(root);
+  await g.git(root, ['init', '-b', 'main']); await g.git(root, ['config', 'user.name', 'Test']); await g.git(root, ['config', 'user.email', 'test@example.test']);
+  fs.writeFileSync(path.join(root, 'README.md'), 'fixture\n'); await g.git(root, ['add', '.']); await g.git(root, ['commit', '-qm', 'initial']);
+  return { dir, root, clean: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+class FakeSession extends EventEmitter implements AgentSession {
+  steps = []; asks = new Map(); context = 100; open = true;
+  constructor(readonly options: SessionOptions, readonly hold = false) { super(); }
+  async start(prompt = '') {
+    if (this.hold) return;
+    if (!this.options.readOnly) {
+      const title = /Current task: ([^\n]+)/.exec(prompt)?.[1] ?? 'repair';
+      fs.writeFileSync(path.join(this.options.cwd, title.replace(/[^a-z0-9]/gi, '-') + '.txt'), 'verified fixture work\n');
+    }
+    setImmediate(() => this.emit('turn', { ok: true, text: this.options.label && prompt.includes('justcode-review') ? '```justcode-review\n{"pass":true,"issues":[]}\n```' : 'Task implemented and checked.', costUsd: .01, sessionId: this.options.sessionId }));
+  }
+  close() { this.open = false; setImmediate(() => this.emit('exit')); }
+  kill() { this.open = false; this.emit('exit'); }
+  answer(_a: Answer) { return true; }
+}
+const waitFor = async (test: () => boolean, ms = 12000) => { const start = Date.now(); while (!test()) { if (Date.now() - start > ms) throw new Error('Timed out'); await new Promise(r => setTimeout(r, 20)); } };
+async function project(service: ControlService, root: string) {
+  const id = (await service.command({ commandId: uid(), type: 'project.add', payload: { root } }) as any).projectId;
+  const p = service.store.project(id); p.checks = 'node -e "process.exit(0)"'; return p;
+}
+
+test('control service registers repositories without committing, deduplicates commands and canonical checkouts', async () => {
+  const f = await fixture(); const service = new ControlService(path.join(f.dir, 'state'));
+  try {
+    const before = await g.git(f.root, ['rev-parse', 'HEAD']); fs.writeFileSync(path.join(f.root, 'uncommitted.txt'), 'mine');
+    const c = { commandId: uid(), type: 'project.add', payload: { root: f.root } };
+    assert.deepEqual(await service.command(c), await service.command(c));
+    await service.command({ ...c, commandId: uid() }); assert.equal(service.store.data.projects.length, 1);
+    assert.equal(await g.git(f.root, ['rev-parse', 'HEAD']), before);
+    assert.equal(fs.existsSync(path.join(f.root, '.justcode')), false);
+    await assert.rejects(service.command({ ...c, type: 'project.pin' }), /different content/);
+  } finally { await service.close(); f.clean(); }
+});
+
+test('durable context includes only confirmed scoped notes; required context is never truncated', async () => {
+  const f = await fixture(), service = new ControlService(path.join(f.dir, 'state'));
+  try {
+    const p = await project(service, f.root), a = service.store.createSprint(p, 'A', 'Goal A', 'main', 'A works'), b = service.store.createSprint(p, 'B', 'Goal B', 'main', 'B works');
+    for (const [s, body, confirmed] of [[a, 'keep old API', true], [b, 'secret other sprint context', true], [a, 'unconfirmed claim', false]] as const)
+      await service.command({commandId:uid(),type:'note.save',projectId:p.id,payload:{title:'Decision',body,kind:'constraint',sprintId:s.id,confirmed}});
+    assert.match(contextFor(p,a), /keep old API/); assert.doesNotMatch(contextFor(p,a), /secret other|unconfirmed claim/);
+    const note = p.notes[0]; note.body = 'x'.repeat(49000); assert.throws(()=>contextFor(p,a), /exceeds/);
+  } finally { await service.close(); f.clean(); }
+});
+
+test('restart marks interrupted work paused and does not replay external operations', () => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jc-control-recover-'));
+  try {
+    const store=new ControlStore(dir);
+    store.data.projects.push({id:'p',name:'P',root:'/missing',commonDir:'/missing',pinned:false,checks:'auto',model:'sonnet',effort:'medium',sprints:[],notes:[],lastVisited:0,links:[]});
+    const s=store.createSprint(store.data.projects[0],'Sprint','Goal','main','works');s.state='running';
+    store.data.receipts.x={fingerprint:'x',state:'pending',at:Date.now()};store.save();
+    const reload=new ControlStore(dir);reload.recover();assert.equal(reload.data.projects[0].sprints[0].state,'paused');assert.equal(reload.data.receipts.x.state,'failed');
+  } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('sequential tasks checkpoint on one sprint branch and target changes only after final approval', async () => {
+  const f=await fixture(), options:SessionOptions[]=[];
+  const service=new ControlService(path.join(f.dir,'state'),{bin:()=>'/fake/claude',makeSession:o=>{options.push(o);return new FakeSession(o);}});
+  try {
+    const p=await project(service,f.root),base=await g.git(f.root,['rev-parse','HEAD']);
+    const s=service.store.createSprint(p,'One approval','Two tasks','main','Both files exist');
+    s.tasks=[{id:'one',title:'first',acceptance:'first file',dependsOn:[],state:'todo'},{id:'two',title:'second',acceptance:'second file',dependsOn:['one'],state:'todo'}];
+    await service.command({commandId:uid(),type:'sprint.approve',projectId:p.id,sprintId:s.id,revision:s.revision,payload:{budgetUsd:5}});
+    await waitFor(()=>['ready','blocked'].includes(s.state));assert.equal(s.state,'ready',s.error);
+    assert.equal(s.tasks[0].endHead,s.tasks[1].startHead);assert.equal(await g.git(f.root,['rev-parse','HEAD']),base);
+    assert.equal(fs.existsSync(path.join(f.root,'first.txt')),false);assert.ok(s.tasks.every(t=>t.state==='verified'));
+    assert.ok(options.every(o=>o.cwd===s.worktree&&o.isolatedSettings&&o.mode==='default'));
+    await assert.rejects(service.runtime.merge(p,s,'wrong',base),/verified/);
+    await service.runtime.merge(p,s,s.verifiedHead!,s.verifiedTarget!);
+    assert.equal(s.state,'merged');assert.equal(fs.readFileSync(path.join(f.root,'second.txt'),'utf8'),'verified fixture work\n');
+  } finally {await service.close();f.clean();}
+});
+
+test('stale candidate and dirty target are refused at final merge', async () => {
+  const f=await fixture(),service=new ControlService(path.join(f.dir,'state'));
+  try {
+    const p=await project(service,f.root),s=service.store.createSprint(p,'S','G','main','works');
+    s.worktree=path.join(f.dir,'wt');s.branch='candidate';await g.git(f.root,['worktree','add','-b',s.branch,s.worktree,'HEAD']);
+    s.verifiedTarget=await g.git(f.root,['rev-parse','HEAD']);fs.writeFileSync(path.join(s.worktree,'new.txt'),'new');await g.commitAll(s.worktree,'new');
+    s.verifiedHead=await g.git(s.worktree,['rev-parse','HEAD']);s.approvedRevision=s.revision;s.state='ready';
+    await g.exclude(f.root,false);fs.writeFileSync(path.join(f.root,'dirty.txt'),'mine');
+    await assert.rejects(service.runtime.merge(p,s,s.verifiedHead,s.verifiedTarget),/uncommitted/);
+    fs.unlinkSync(path.join(f.root,'dirty.txt'));await g.git(f.root,['commit','--allow-empty','-m','target moved']);
+    await assert.rejects(service.runtime.merge(p,s,s.verifiedHead,s.verifiedTarget),/moved/);assert.equal(s.state,'blocked');
+  } finally {await service.close();f.clean();}
+});
+
+test('pause survives ongoing execution and cannot advance to ready',async()=>{
+  const f=await fixture(),service=new ControlService(path.join(f.dir,'state'),{bin:()=>'/fake/claude',makeSession:o=>new FakeSession(o,true)});
+  try{const p=await project(service,f.root),s=service.store.createSprint(p,'S','G','main','works');s.tasks=[{id:'t',title:'build',acceptance:'works',dependsOn:[],state:'todo'}];s.approvedRevision=s.revision;
+    service.runtime.queue(p,s);await waitFor(()=>service.runtime.live.size>0);service.runtime.pause(p,s);await waitFor(()=>!service.runtime.live.size);assert.equal(s.state,'paused');assert.equal(s.verifiedHead,undefined);
+  }finally{await service.close();f.clean();}
+});
+
+test('scope guard denies outside/symlink edits, host state and git mutation; read-only chat has no shell',async()=>{
+  const f=await fixture();try{const outside=path.join(f.dir,'outside');fs.mkdirSync(outside);fs.symlinkSync(outside,path.join(f.root,'linked'));
+    const guard=controlGuard(f.root,f.root,false);assert.match(guard('Write',{file_path:path.join(f.root,'linked','new.txt')})!,/outside/);
+    assert.ok(guard('Edit',{file_path:'.git/config'}));assert.ok(guard('Bash',{command:'git merge main'}));assert.ok(controlGuard(f.root,f.root,true)('Bash',{command:'ls'}));
+    assert.equal(guard('Edit',{file_path:'safe.txt'}),undefined);
+  }finally{f.clean();}
+});
+
+test('plan dependency validation rejects missing, forward and duplicate references',()=>{
+  const task={id:'t',title:'T',acceptance:'A',dependsOn:['missing'],state:'todo' as const};assert.throws(()=>validateTasks([task]),/Dependencies/);
+  assert.throws(()=>validateTasks([{...task,dependsOn:[]},{...task,dependsOn:[]}]),/Duplicate/);
+});
+
+test('local HTTP requires authentication and same-origin mutations; bootstrap is single use',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jc-control-http-')),service=new ControlService(dir);
+  const server=await startControlServer(service,0,path.resolve(__dirname,'../../media'),'test-secret');
+  const request=(url:string,method='GET',body?:unknown,headers:Record<string,string>={})=>new Promise<{status:number;headers:http.IncomingHttpHeaders;body:string}>((resolve,reject)=>{
+    const r=http.request({host:'127.0.0.1',port:server.port,path:url,method,headers:{'content-type':'application/json',...headers}},res=>{let b='';res.on('data',c=>b+=c);res.on('end',()=>resolve({status:res.statusCode!,headers:res.headers,body:b}));});r.on('error',reject);r.end(body===undefined?undefined:JSON.stringify(body));
+  });
+  try {
+    assert.equal((await request('/api/state')).status,401);assert.equal((await request('/')).status,200);
+    assert.equal((await request('/api/state','GET',undefined,{host:'evil.example'})).status,403);
+    const token=new URLSearchParams(new URL(server.link()).hash.slice(1)).get('connect');
+    const origin=`http://127.0.0.1:${server.port}`;
+    assert.equal((await request('/api/bootstrap','POST',{token})).status,403);
+    const login=await request('/api/bootstrap','POST',{token},{origin});assert.equal(login.status,200);
+    assert.equal((await request('/api/bootstrap','POST',{token},{origin})).status,401);
+    const cookie=login.headers['set-cookie']![0].split(';')[0];
+    assert.equal((await request('/api/state','GET',undefined,{cookie})).status,200);
+    assert.equal((await request('/api/command','POST',{commandId:uid(),type:'bad'},{cookie,origin:'http://evil.example'})).status,403);
+    assert.equal((await request('/api/command','POST',{commandId:uid(),type:'sprint.pause',projectId:'unknown'},{cookie,origin})).status,400);
+  } finally {await server.stop();fs.rmSync(dir,{recursive:true,force:true});}
+});

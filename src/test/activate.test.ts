@@ -40,7 +40,7 @@ test('extension: activates, opens the board, handles messages, writes only .just
     const mem = () => { const m = new Map(); return { get: (k: string, d: unknown) => m.has(k) ? m.get(k) : d, update: async (k: string, v: unknown) => { m.set(k, v); }, keys: () => [...m.keys()] }; };
     ext.activate({ subscriptions: [], globalState: mem(), workspaceState: mem(), secrets: { get: async () => undefined, store: async (k: string) => { stored.push(k); }, delete: async () => {} },
       extensionUri: { fsPath: process.cwd() }, extension: { packageJSON: { version: '9.9.9' } }, extensionPath: process.cwd() });
-    assert.deepEqual(Object.keys(cmds).sort(), ['justCode.addProject', 'justCode.exportAudit', 'justCode.exportSprintReport', 'justCode.open', 'justCode.phoneLink', 'justCode.setApiKey', 'justCode.setup', 'justCode.showPhonePairing']);
+    assert.deepEqual(Object.keys(cmds).sort(), ['justCode.addProject', 'justCode.controlCenter', 'justCode.exportAudit', 'justCode.exportSprintReport', 'justCode.open', 'justCode.phoneLink', 'justCode.setApiKey', 'justCode.setup', 'justCode.showPhonePairing']);
     cmds['justCode.open']();
     assert.equal(handlers.length, 1);
     const send = (m: any) => handlers[0]({ root, ...m });

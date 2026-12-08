@@ -1,0 +1,134 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { randomUUID } from 'crypto';
+import { EventEmitter } from 'events';
+import type { CheckResult } from './checks';
+
+export interface ControlTask {
+  id: string; title: string; acceptance: string; dependsOn: string[];
+  state: 'todo' | 'working' | 'verified'; startHead?: string; endHead?: string;
+  sessionId?: string; handoff?: string;
+}
+export interface Conversation {
+  sessionId?: string; pastSessions: string[]; contextHash?: string; contextTokens?: number;
+  messages: { id: string; role: 'user' | 'assistant' | 'error'; text: string; at: number }[];
+}
+export interface ControlSprint {
+  id: string; name: string; goal: string; acceptance: string; revision: number; approvedRevision?: number;
+  state: 'draft' | 'queued' | 'running' | 'paused' | 'blocked' | 'ready' | 'merged';
+  tasks: ControlTask[]; chat: Conversation; branch?: string; worktree?: string; target: string;
+  baseHead?: string; verifiedHead?: string; verifiedTarget?: string; mergeHead?: string;
+  phase?: string; error?: string; checks: CheckResult[]; review?: string;
+  costUsd: number; costSeen: Record<string, number>; budgetUsd: number;
+  created: number; updated: number;
+}
+export interface ControlNote {
+  id: string; sprintId?: string; title: string; body: string;
+  kind: 'decision' | 'constraint' | 'fact' | 'question' | 'discovery' | 'next';
+  confirmed: boolean; pinned: boolean; archived: boolean; head?: string;
+  source?: string; revision: number; updated: number;
+  history: { body: string; title: string; at: number }[];
+}
+export interface ControlEvent { sequence: number; at: number; projectId: string; sprintId?: string; text: string }
+export interface ControlProject {
+  id: string; name: string; root: string; commonDir: string; pinned: boolean;
+  checks: string; model: string; effort: string; sprints: ControlSprint[]; notes: ControlNote[];
+  lastVisited: number; links: { label: string; url: string }[];
+}
+export interface Receipt { fingerprint: string; state: 'pending' | 'done' | 'failed'; result?: unknown; error?: string; at: number }
+export interface ControlData {
+  version: 1; revision: number; sequence: number; projects: ControlProject[];
+  events: ControlEvent[]; receipts: Record<string, Receipt>;
+}
+export const uid = () => randomUUID();
+export const textField = (value: unknown, name: string, max = 16000): string => {
+  if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error(`${name} must contain 1–${max} characters.`);
+  return value.trim();
+};
+
+// One service writer, one durable snapshot. A receipt is persisted before an external
+// side effect; unfinished receipts are never replayed automatically after a crash.
+export function atomicJson(file: string, value: unknown) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${uid()}.tmp`;
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  try { fs.writeFileSync(fd, JSON.stringify(value, null, 2)); fs.fsyncSync(fd); }
+  finally { fs.closeSync(fd); }
+  try {
+    fs.renameSync(tmp, file);
+    const dir = fs.openSync(path.dirname(file), 'r');
+    try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+  } finally { fs.rmSync(tmp, { force: true }); }
+}
+
+export class ControlStore {
+  data: ControlData;
+  readonly events = new EventEmitter();
+  readonly file: string;
+  constructor(readonly dir: string) {
+    this.file = path.join(dir, 'control.json');
+    if (fs.existsSync(this.file)) {
+      this.data = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      if (this.data.version !== 1 || !Array.isArray(this.data.projects) || !this.data.receipts) throw new Error('Unsupported or corrupt control.json. Restore a backup; the file was not overwritten.');
+    } else this.data = { version: 1, revision: 0, sequence: 0, projects: [], events: [], receipts: {} };
+  }
+  save() { this.data.revision++; atomicJson(this.file, this.data); this.events.emit('change'); }
+  project(id: unknown) {
+    const p = this.data.projects.find(x => x.id === id);
+    if (!p) throw new Error('Unknown project.');
+    return p;
+  }
+  sprint(p: ControlProject, id: unknown) {
+    const s = p.sprints.find(x => x.id === id);
+    if (!s) throw new Error('Unknown sprint in this project.');
+    return s;
+  }
+  event(p: ControlProject, text: string, s?: ControlSprint) {
+    if (s) s.updated = Date.now();
+    this.data.events.push({ sequence: ++this.data.sequence, at: Date.now(), projectId: p.id, sprintId: s?.id, text });
+    this.data.events = this.data.events.slice(-2000);
+    this.save();
+  }
+  createSprint(p: ControlProject, name: string, goal: string, target: string, acceptance: string) {
+    const s: ControlSprint = { id: uid(), name, goal, target, acceptance, revision: 1, state: 'draft', tasks: [],
+      chat: { pastSessions: [], messages: [] }, costUsd: 0, costSeen: {}, budgetUsd: 10, checks: [], created: Date.now(), updated: Date.now() };
+    p.sprints.push(s); this.event(p, `Created sprint: ${name}`, s); return s;
+  }
+  recover() {
+    let changed = false;
+    for (const r of Object.values(this.data.receipts)) if (r.state === 'pending') {
+      r.state = 'failed'; r.error = 'Service interrupted this operation. Inspect its result before issuing a new command.'; changed = true;
+    }
+    for (const p of this.data.projects) for (const s of p.sprints) {
+      if (s.state === 'running' || s.state === 'queued') {
+        s.state = 'paused'; s.error = 'Service restarted. Work is preserved; inspect and resume explicitly.'; changed = true;
+      }
+    }
+    if (changed) this.save();
+  }
+}
+
+export function validateTasks(tasks: ControlTask[]) {
+  if (!tasks.length) throw new Error('Add at least one task before approving this sprint.');
+  const seen = new Set<string>();
+  for (const task of tasks) {
+    textField(task.title, 'Task title', 300); textField(task.acceptance, 'Task acceptance criteria');
+    if (seen.has(task.id)) throw new Error('Duplicate task ID.');
+    for (const id of task.dependsOn) if (!seen.has(id)) throw new Error('Dependencies must refer to earlier tasks in this sprint. Reorder the plan first.');
+    seen.add(task.id);
+  }
+}
+
+// Authoritative constraints are never silently truncated. Notes remain searchable
+// on disk; only this scope's current confirmed notes enter the prompt.
+export function contextFor(p: ControlProject, s: ControlSprint): string {
+  const notes = p.notes.filter(n => !n.archived && n.confirmed && (!n.sprintId ? n.pinned || n.kind === 'constraint' : n.sprintId === s.id));
+  const body = [
+    `Project: ${p.name}\nSprint: ${s.name}\nGoal: ${s.goal}\nAcceptance: ${s.acceptance}\nPlan revision: ${s.revision}`,
+    'Current authoritative notes (these supersede earlier versions in this conversation):',
+    ...notes.map(n => `[${n.id} revision ${n.revision}, ${n.kind}${n.head ? `, recorded at ${n.head}; recheck code facts against current HEAD` : ''}] ${n.title}\n${n.body}`),
+    'Tasks:', ...s.tasks.map(t => `- ${t.id}: ${t.title} [${t.state}]\n  Done when: ${t.acceptance}${t.handoff ? `\n  Handoff: ${t.handoff.slice(0, 1800)}` : ''}`),
+  ].join('\n\n');
+  if (body.length > 48000) throw new Error('Required sprint context exceeds 48,000 characters. Narrow the plan or archive irrelevant notes; no constraints were dropped.');
+  return body;
+}

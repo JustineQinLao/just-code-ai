@@ -1,0 +1,178 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { createHash } from 'crypto';
+import { ControlStore, ControlProject, ControlSprint, ControlNote, textField, uid, validateTasks, contextFor } from './control-store';
+import { ControlRuntime, RuntimeDeps } from './control-runtime';
+import * as g from './git';
+import * as C from './checks';
+
+export interface ControlCommand { commandId: string; type: string; projectId?: string; sprintId?: string; revision?: number; payload?: Record<string, any> }
+const kinds = new Set(['decision', 'constraint', 'fact', 'question', 'discovery', 'next']);
+const safeUrl = (url: unknown) => { try { return ['http:', 'https:'].includes(new URL(String(url)).protocol); } catch { return false; } };
+
+export class ControlService {
+  readonly store: ControlStore;
+  readonly runtime: ControlRuntime;
+  private serial: Promise<unknown> = Promise.resolve();
+  constructor(dir: string, deps: RuntimeDeps = {}) { this.store = new ControlStore(dir); this.store.recover(); this.runtime = new ControlRuntime(this.store, deps); }
+  snapshot() {
+    return { revision: this.store.data.revision, sequence: this.store.data.sequence,
+      projects: this.store.data.projects.map(p => ({ ...p, available: fs.existsSync(p.root),
+        detectedChecks: fs.existsSync(p.root) ? C.checksFor(p.root, p.checks) : [],
+        sprints: p.sprints.map(s => ({ ...s, chat: { ...s.chat, messages: s.chat.messages.slice(-100) } })),
+      })), events: this.store.data.events, live: this.runtime.view() };
+  }
+  command(c: ControlCommand): Promise<unknown> {
+    const run = this.serial.then(() => this.apply(c)); this.serial = run.catch(() => undefined); return run;
+  }
+  private async apply(c: ControlCommand) {
+    if (!c || typeof c !== 'object' || !/^[\w-]{8,100}$/.test(c.commandId) || typeof c.type !== 'string') throw new Error('Invalid command envelope.');
+    const fingerprint = createHash('sha256').update(JSON.stringify(c)).digest('hex');
+    const previous = this.store.data.receipts[c.commandId];
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw new Error('Command ID was reused with different content.');
+      if (previous.state === 'done') return previous.result;
+      throw new Error(previous.error ?? 'Operation is pending reconciliation.');
+    }
+    const receipt = this.store.data.receipts[c.commandId] = { fingerprint, state: 'pending' as const, at: Date.now() } as import('./control-store').Receipt;
+    this.store.save();
+    try {
+      const result = await this.dispatch(c); receipt.state = 'done'; receipt.result = result ?? { ok: true }; this.store.save(); return receipt.result;
+    } catch (e: any) { receipt.state = 'failed'; receipt.error = String(e.message); this.store.save(); throw e; }
+  }
+  private editable(s: ControlSprint, revision: number | undefined) {
+    if (revision !== s.revision) throw new Error('The plan changed. Refresh and try again.');
+    if (['queued', 'running', 'merged'].includes(s.state)) throw new Error('Pause the sprint before changing its plan. Merged sprints are immutable.');
+    s.state = 'draft'; s.approvedRevision = undefined; s.verifiedHead = undefined; s.verifiedTarget = undefined; s.revision++;
+  }
+  private async dispatch(c: ControlCommand): Promise<unknown> {
+    const v = c.payload ?? {};
+    if (c.type === 'project.add') {
+      const root = fs.realpathSync(textField(v.root, 'Project folder', 4096));
+      if (!fs.statSync(root).isDirectory() || !await g.isRepo(root) || !await g.hasCommits(root)) throw new Error('Choose an existing Git repository with an initial commit. Registration does not initialize or commit files.');
+      const top = fs.realpathSync(await g.git(root, ['rev-parse', '--show-toplevel']));
+      if (root !== top) throw new Error('Choose the repository root, not a subfolder.');
+      const commonDir = fs.realpathSync(path.resolve(root, await g.git(root, ['rev-parse', '--git-common-dir'])));
+      const existing = this.store.data.projects.find(p => p.commonDir === commonDir);
+      if (existing) return { projectId: existing.id };
+      const p: ControlProject = { id: uid(), root, commonDir, name: path.basename(root), pinned: false, checks: 'auto', model: 'sonnet', effort: 'medium', sprints: [], notes: [], lastVisited: 0, links: [] };
+      this.store.data.projects.push(p); this.store.event(p, 'Project registered'); return { projectId: p.id };
+    }
+    const p = this.store.project(c.projectId);
+    if (c.type === 'project.visit') { p.lastVisited = Math.min(Number(v.sequence) || 0, this.store.data.sequence); this.store.save(); return; }
+    if (c.type === 'project.pin') { p.pinned = !p.pinned; this.store.save(); return; }
+    if (c.type === 'project.settings') {
+      if (p.sprints.some(s => ['queued', 'running'].includes(s.state)) || this.runtime.view().some(x => p.sprints.some(s => x.id.startsWith(s.id + ':')))) throw new Error('Wait for active conversations and pause execution before changing settings.');
+      const name = textField(v.name, 'Project name', 200), model = textField(v.model, 'Model', 200);
+      if (!/^[\w.[\]:-]+$/.test(model)) throw new Error('Invalid model ID.');
+      if (!['', 'low', 'medium', 'high', 'xhigh', 'max'].includes(v.effort)) throw new Error('Invalid effort.');
+      if (typeof v.checks !== 'string' || !v.checks.trim() || v.checks.length > 8000) throw new Error('Set auto or one verification command per line.');
+      const links = Array.isArray(v.links) ? v.links : [];
+      if (links.length > 20 || links.some((l: any) => !safeUrl(l.url) || typeof l.label !== 'string')) throw new Error('Links must use HTTP or HTTPS.');
+      Object.assign(p, { name, model, effort: v.effort, checks: v.checks, links });
+      for (const s of p.sprints) if (s.state === 'ready') { s.state = 'blocked'; s.error = 'Project settings changed. Resume to verify again.'; s.verifiedHead = undefined; }
+      this.store.event(p, 'Project settings updated'); return;
+    }
+    if (c.type === 'project.relocate') {
+      if (p.sprints.some(s => s.worktree && s.state !== 'merged')) throw new Error('Finish or restore existing sprint worktrees before relocating.');
+      const root = fs.realpathSync(textField(v.root, 'Project folder', 4096));
+      const commonDir = fs.realpathSync(path.resolve(root, await g.git(root, ['rev-parse', '--git-common-dir'])));
+      if (this.store.data.projects.some(x => x.id !== p.id && x.commonDir === commonDir)) throw new Error('That repository is already registered.');
+      p.root = root; p.commonDir = commonDir; this.store.event(p, 'Project folder relocated'); return;
+    }
+    if (c.type === 'note.save') {
+      const title = textField(v.title, 'Note title', 300), body = textField(v.body, 'Note body');
+      if (!kinds.has(v.kind)) throw new Error('Unknown note kind.');
+      if (v.sprintId) this.store.sprint(p, v.sprintId);
+      let n = p.notes.find(x => x.id === v.id);
+      if (v.id && !n) throw new Error('Note not found in this project.');
+      if (n && n.revision !== v.revision) throw new Error('This note changed. Refresh before editing.');
+      if (n) { n.history.push({ title: n.title, body: n.body, at: n.updated }); n.revision++; }
+      else { n = { id: uid(), title, body, kind: v.kind, confirmed: false, pinned: false, archived: false, revision: 1, updated: Date.now(), history: [] }; p.notes.push(n); }
+      Object.assign(n, { title, body, kind: v.kind, sprintId: v.sprintId || undefined, confirmed: v.confirmed === true, pinned: v.pinned === true, updated: Date.now(), head: await g.git(p.root, ['rev-parse', 'HEAD']).catch(() => undefined) });
+      for (const s of p.sprints) if (!n.sprintId || s.id === n.sprintId) {
+        if (s.state === 'running' || s.state === 'queued') this.runtime.pause(p, s);
+        if (s.state !== 'merged') { s.approvedRevision = undefined; s.verifiedHead = undefined; s.state = 'draft'; s.revision++; }
+      }
+      this.store.event(p, `Note ${n.confirmed ? 'confirmed' : 'saved as suggestion'}: ${title}`); return { noteId: n.id };
+    }
+    if (c.type === 'note.archive') {
+      const n = p.notes.find(x => x.id === v.id); if (!n) throw new Error('Unknown note.');
+      if (n.revision !== v.revision) throw new Error('Note changed. Refresh.');
+      n.archived = true; n.revision++; n.updated = Date.now();
+      for (const s of p.sprints) if ((!n.sprintId || s.id === n.sprintId) && s.state !== 'merged') {
+        if (['queued', 'running'].includes(s.state)) this.runtime.pause(p, s);
+        s.state = 'draft'; s.approvedRevision = undefined; s.verifiedHead = undefined; s.revision++;
+      }
+      this.store.event(p, `Archived note: ${n.title}`); return;
+    }
+    if (c.type === 'sprint.create') {
+      const target = textField(v.target, 'Target branch', 200);
+      await g.git(p.root, ['check-ref-format', '--branch', target]);
+      await g.git(p.root, ['rev-parse', '--verify', `refs/heads/${target}`]);
+      const s = this.store.createSprint(p, textField(v.name, 'Sprint name', 300), textField(v.goal, 'Goal'), target, textField(v.acceptance, 'Acceptance criteria'));
+      return { sprintId: s.id };
+    }
+    if (c.type === 'legacy.import') {
+      const file = path.join(p.root, '.justcode', 'board.json');
+      const b = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const old = b.sprints?.find((x: any) => x.id === v.id); if (!old) throw new Error('Legacy sprint not found.');
+      const target = await g.currentBranch(p.root);
+      const s = this.store.createSprint(p, `Imported: ${old.name}`, old.goal || old.name, target, 'Review the imported task acceptance criteria before approving.');
+      s.tasks = (b.tasks ?? []).filter((t: any) => t.sprintId === old.id && !t.archived && !t.chat && t.status !== 'done').map((t: any) => ({ id: uid(), title: t.title, acceptance: t.description || 'Specify acceptance criteria before approval.', dependsOn: [], state: 'todo' }));
+      this.store.event(p, 'Legacy sprint copied as an unapproved draft; original board and history preserved', s); return { sprintId: s.id };
+    }
+    const s = this.store.sprint(p, c.sprintId);
+    if (c.type === 'sprint.chat') {
+      const text = textField(v.text, 'Message');
+      if (this.runtime.live.has(`${s.id}:chat`)) throw new Error('The sprint conversation is still responding.');
+      void this.runtime.chat(p, s, text).catch(e => this.store.event(p, `Chat: ${e.message}`, s)); return { accepted: true };
+    }
+    if (c.type === 'sprint.context') return { text: contextFor(p, s) };
+    if (c.type === 'sprint.pause') { this.runtime.pause(p, s); return; }
+    if (c.type === 'sprint.answer') {
+      if (typeof v.key !== 'string' || !v.key.startsWith(s.id + ':') || !['allow', 'deny'].includes(v.choice)) throw new Error('Invalid approval response.');
+      const ask = this.runtime.live.get(v.key)?.asks.get(v.id);
+      const message = typeof v.message === 'string' ? v.message.slice(0, 16000) : undefined;
+      if (ask?.kind === 'question' && v.choice === 'allow' && !message?.trim()) throw new Error('Enter an answer to Claude’s question.');
+      this.runtime.answer(v.key, { id: textField(v.id, 'Question ID', 200), choice: v.choice, message,
+        ...(ask?.kind === 'question' ? { answers: Object.fromEntries((ask.questions ?? []).map(q => [q.question, message ?? ''])) } : {}) }); return;
+    }
+    if (c.type === 'sprint.notes.import') {
+      const message = [...s.chat.messages].reverse().find(m => m.role === 'assistant' && /```justcode-notes/.test(m.text));
+      const rows = JSON.parse(/```justcode-notes\s*([\s\S]*?)```/.exec(message?.text ?? '')?.[1] ?? 'null');
+      if (!Array.isArray(rows) || rows.length > 30) throw new Error('Ask Claude to propose notes in a justcode-notes block first.');
+      const notes: ControlNote[] = rows.map((row: any) => ({ id: uid(), sprintId: s.id, title: textField(row.title, 'Note title', 300), body: textField(row.body, 'Note body'), kind: kinds.has(row.kind) ? row.kind : 'discovery', confirmed: false, pinned: false, archived: false, revision: 1, updated: Date.now(), history: [], source: message!.id }));
+      p.notes.push(...notes.filter(n => !p.notes.some(old => old.source === n.source && old.title === n.title)));
+      this.store.event(p, 'Claude’s note suggestions saved for your review', s); return;
+    }
+    if (c.type === 'sprint.plan') {
+      let proposed = v.tasks;
+      if (v.fromChat === true) {
+        const message = [...s.chat.messages].reverse().find(m => m.role === 'assistant' && /```justcode-plan/.test(m.text));
+        proposed = JSON.parse(/```justcode-plan\s*([\s\S]*?)```/.exec(message?.text ?? '')?.[1] ?? 'null');
+      }
+      if (!Array.isArray(proposed) || !proposed.length || proposed.length > 100) throw new Error('Provide 1–100 tasks, or ask Claude for a justcode-plan block.');
+      const tasks = proposed.map((x: any) => ({ id: uid(), title: textField(x.title, 'Task title', 300), acceptance: textField(x.acceptance, 'Task acceptance'), dependsOn: [] as string[], state: 'todo' as const }));
+      for (let i = 1; i < tasks.length; i++) tasks[i].dependsOn = [tasks[i - 1].id];
+      if (s.tasks.some(t => t.state !== 'todo')) throw new Error('This sprint already has checkpoints. Add a follow-up task instead of replacing its history.');
+      this.editable(s, c.revision); s.tasks = tasks; this.store.event(p, 'Draft plan updated; approval required', s); return;
+    }
+    if (c.type === 'sprint.task.add') {
+      const task = { id: uid(), title: textField(v.title, 'Task title', 300), acceptance: textField(v.acceptance, 'Task acceptance'), dependsOn: s.tasks.length ? [s.tasks[s.tasks.length - 1].id] : [], state: 'todo' as const };
+      this.editable(s, c.revision); s.tasks.push(task); this.store.event(p, 'Follow-up task added; plan approval required', s); return;
+    }
+    if (c.type === 'sprint.approve') {
+      if (s.revision !== c.revision || ['running', 'queued', 'merged'].includes(s.state)) throw new Error('Plan changed or sprint is already executing.');
+      validateTasks(s.tasks); contextFor(p, s);
+      const budget = Number(v.budgetUsd); if (!Number.isFinite(budget) || budget <= 0 || budget > 10000) throw new Error('Set a positive sprint budget (maximum $10,000 estimate).');
+      s.budgetUsd = budget; s.approvedRevision = s.revision; s.error = undefined;
+      this.store.event(p, `You approved plan revision ${s.revision}`, s); this.runtime.queue(p, s); return;
+    }
+    if (c.type === 'sprint.resume') { this.runtime.queue(p, s); return; }
+    if (c.type === 'sprint.diff') return { text: await this.runtime.diff(p, s) };
+    if (c.type === 'sprint.merge') return this.runtime.merge(p, s, textField(v.head, 'Source head', 64), textField(v.target, 'Target head', 64));
+    throw new Error('Unknown command.');
+  }
+  async close() { await this.runtime.close(); }
+}

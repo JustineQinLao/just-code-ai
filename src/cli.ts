@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { adb } from './claude';
 import { execFileSync } from 'child_process';
+import { controlCli } from './control-cli';
 
 // JustCode CLI:
 //   node cli.js screenshot <out.png> [--serial id]   Android only: saves the Android device's screen (adb screencap) without a
@@ -32,5 +33,9 @@ function main(argv: string[]): number | undefined {
   return cmd ? 1 : 0;
 }
 
-const code = main(process.argv.slice(2));
-if (code !== undefined) process.exitCode = code;
+if (['serve', 'start', 'status', 'stop', 'open'].includes(process.argv[2])) {
+  void controlCli(process.argv.slice(2)).then(code => { process.exitCode = code; }).catch(e => { console.error(e.message); process.exitCode = 1; });
+} else {
+  const code = main(process.argv.slice(2));
+  if (code !== undefined) process.exitCode = code;
+}
