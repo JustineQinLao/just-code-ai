@@ -21,7 +21,7 @@ export async function startControlServer(service: ControlService, port: number, 
     pending = setTimeout(() => {
       pending = undefined;
       const packet = `id: ${service.store.data.revision}\ndata: ${JSON.stringify(service.snapshot())}\n\n`;
-      for (const res of clients) if (!res.write(packet)) { clients.delete(res); res.end(); }
+      for (const res of clients) { if (res.writableLength > 4_000_000) { clients.delete(res); res.end(); continue; } res.write(packet); }
     }, 120);
   };
   service.store.events.on('change', changed);

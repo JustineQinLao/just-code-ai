@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { ControlStore, ControlProject, ControlSprint, ControlNote, textField, uid, validateTasks, contextFor } from './control-store';
+import { ControlStore, ControlProject, ControlSprint, ControlNote, textField, uid, validateTasks, contextFor, stableContext } from './control-store';
 import { ControlRuntime, RuntimeDeps } from './control-runtime';
 import * as g from './git';
 import * as C from './checks';
@@ -9,6 +9,8 @@ import * as C from './checks';
 export interface ControlCommand { commandId: string; type: string; projectId?: string; sprintId?: string; revision?: number; payload?: Record<string, any> }
 const kinds = new Set(['decision', 'constraint', 'fact', 'question', 'discovery', 'next']);
 const safeUrl = (url: unknown) => { try { return ['http:', 'https:'].includes(new URL(String(url)).protocol); } catch { return false; } };
+
+const realDir = (value: unknown) => { const given = textField(value, 'Project folder', 4096); try { return fs.realpathSync(given); } catch { throw new Error(`Folder not found: ${given}`); } };
 
 export class ControlService {
   readonly store: ControlStore;
@@ -19,8 +21,8 @@ export class ControlService {
     return { revision: this.store.data.revision, sequence: this.store.data.sequence,
       projects: this.store.data.projects.map(p => ({ ...p, available: fs.existsSync(p.root),
         detectedChecks: fs.existsSync(p.root) ? C.checksFor(p.root, p.checks) : [],
-        sprints: p.sprints.map(s => ({ ...s, chat: { ...s.chat, messages: s.chat.messages.slice(-100) } })),
-      })), events: this.store.data.events, live: this.runtime.view() };
+        sprints: p.sprints.map(s => ({ ...s, chat: { ...s.chat, messages: s.chat.messages.slice(-50) } })),
+      })), events: this.store.data.events.slice(-300), live: this.runtime.view() };
   }
   command(c: ControlCommand): Promise<unknown> {
     const run = this.serial.then(() => this.apply(c)); this.serial = run.catch(() => undefined); return run;
@@ -40,6 +42,16 @@ export class ControlService {
       const result = await this.dispatch(c); receipt.state = 'done'; receipt.result = result ?? { ok: true }; this.store.save(); return receipt.result;
     } catch (e: any) { receipt.state = 'failed'; receipt.error = String(e.message); this.store.save(); throw e; }
   }
+  // Run `change`, then pause and un-approve only the sprints whose context actually changed.
+  private withContextCheck(p: ControlProject, change: () => void) {
+    const before = new Map(p.sprints.map(s => [s.id, s.state === 'merged' ? '' : stableContext(p, s)]));
+    change();
+    for (const s of p.sprints) {
+      if (s.state === 'merged' || before.get(s.id) === stableContext(p, s)) continue;
+      if (s.state === 'running' || s.state === 'queued') this.runtime.pause(p, s);
+      s.approvedRevision = undefined; s.verifiedHead = undefined; s.verifiedTarget = undefined; s.state = 'draft'; s.revision++;
+    }
+  }
   private editable(s: ControlSprint, revision: number | undefined) {
     if (revision !== s.revision) throw new Error('The plan changed. Refresh and try again.');
     if (['queued', 'running', 'merged'].includes(s.state)) throw new Error('Pause the sprint before changing its plan. Merged sprints are immutable.');
@@ -48,7 +60,7 @@ export class ControlService {
   private async dispatch(c: ControlCommand): Promise<unknown> {
     const v = c.payload ?? {};
     if (c.type === 'project.add') {
-      const root = fs.realpathSync(textField(v.root, 'Project folder', 4096));
+      const root = realDir(v.root);
       if (!fs.statSync(root).isDirectory() || !await g.isRepo(root) || !await g.hasCommits(root)) throw new Error('Choose an existing Git repository with an initial commit. Registration does not initialize or commit files.');
       const top = fs.realpathSync(await g.git(root, ['rev-parse', '--show-toplevel']));
       if (root !== top) throw new Error('Choose the repository root, not a subfolder.');
@@ -75,7 +87,7 @@ export class ControlService {
     }
     if (c.type === 'project.relocate') {
       if (p.sprints.some(s => s.worktree && s.state !== 'merged')) throw new Error('Finish or restore existing sprint worktrees before relocating.');
-      const root = fs.realpathSync(textField(v.root, 'Project folder', 4096));
+      const root = realDir(v.root);
       const commonDir = fs.realpathSync(path.resolve(root, await g.git(root, ['rev-parse', '--git-common-dir'])));
       if (this.store.data.projects.some(x => x.id !== p.id && x.commonDir === commonDir)) throw new Error('That repository is already registered.');
       p.root = root; p.commonDir = commonDir; this.store.event(p, 'Project folder relocated'); return;
@@ -87,23 +99,18 @@ export class ControlService {
       let n = p.notes.find(x => x.id === v.id);
       if (v.id && !n) throw new Error('Note not found in this project.');
       if (n && n.revision !== v.revision) throw new Error('This note changed. Refresh before editing.');
-      if (n) { n.history.push({ title: n.title, body: n.body, at: n.updated }); n.revision++; }
-      else { n = { id: uid(), title, body, kind: v.kind, confirmed: false, pinned: false, archived: false, revision: 1, updated: Date.now(), history: [] }; p.notes.push(n); }
-      Object.assign(n, { title, body, kind: v.kind, sprintId: v.sprintId || undefined, confirmed: v.confirmed === true, pinned: v.pinned === true, updated: Date.now(), head: await g.git(p.root, ['rev-parse', 'HEAD']).catch(() => undefined) });
-      for (const s of p.sprints) if (!n.sprintId || s.id === n.sprintId) {
-        if (s.state === 'running' || s.state === 'queued') this.runtime.pause(p, s);
-        if (s.state !== 'merged') { s.approvedRevision = undefined; s.verifiedHead = undefined; s.state = 'draft'; s.revision++; }
-      }
-      this.store.event(p, `Note ${n.confirmed ? 'confirmed' : 'saved as suggestion'}: ${title}`); return { noteId: n.id };
+      const head = await g.git(p.root, ['rev-parse', 'HEAD']).catch(() => undefined);
+      this.withContextCheck(p, () => {
+        if (n) { n.history.push({ title: n.title, body: n.body, at: n.updated }); n.revision++; }
+        else { n = { id: uid(), title, body, kind: v.kind, confirmed: false, pinned: false, archived: false, revision: 1, updated: Date.now(), history: [] }; p.notes.push(n); }
+        Object.assign(n, { title, body, kind: v.kind, sprintId: v.sprintId || undefined, confirmed: v.confirmed === true, pinned: v.pinned === true, updated: Date.now(), head });
+      });
+      this.store.event(p, `Note ${n!.confirmed ? 'confirmed' : 'saved as suggestion'}: ${title}`); return { noteId: n!.id };
     }
     if (c.type === 'note.archive') {
       const n = p.notes.find(x => x.id === v.id); if (!n) throw new Error('Unknown note.');
       if (n.revision !== v.revision) throw new Error('Note changed. Refresh.');
-      n.archived = true; n.revision++; n.updated = Date.now();
-      for (const s of p.sprints) if ((!n.sprintId || s.id === n.sprintId) && s.state !== 'merged') {
-        if (['queued', 'running'].includes(s.state)) this.runtime.pause(p, s);
-        s.state = 'draft'; s.approvedRevision = undefined; s.verifiedHead = undefined; s.revision++;
-      }
+      this.withContextCheck(p, () => { n.archived = true; n.revision++; n.updated = Date.now(); });
       this.store.event(p, `Archived note: ${n.title}`); return;
     }
     if (c.type === 'sprint.create') {

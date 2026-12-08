@@ -5,8 +5,9 @@ import * as os from 'os';
 import * as path from 'path';
 import * as http from 'http';
 import { EventEmitter } from 'events';
+import { createHash } from 'crypto';
 import { ControlService } from '../control-service';
-import { ControlStore, contextFor, uid, validateTasks } from '../control-store';
+import { ControlStore, contextFor, stableContext, pruneReceipts, uid, validateTasks } from '../control-store';
 import { controlGuard, AgentSession } from '../control-runtime';
 import { startControlServer } from '../control-server';
 import { SessionOptions, Answer } from '../session';
@@ -145,4 +146,60 @@ test('local HTTP requires authentication and same-origin mutations; bootstrap is
     assert.equal((await request('/api/command','POST',{commandId:uid(),type:'bad'},{cookie,origin:'http://evil.example'})).status,403);
     assert.equal((await request('/api/command','POST',{commandId:uid(),type:'sprint.pause',projectId:'unknown'},{cookie,origin})).status,400);
   } finally {await server.stop();fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+const note = (service: ControlService, projectId: string, sprintId: string, confirmed: boolean) =>
+  service.command({ commandId: uid(), type: 'note.save', projectId, payload: { title: 'N', body: 'keep API', kind: 'constraint', sprintId, confirmed } }) as Promise<any>;
+
+test('task progress keeps the chat context key; confirmed notes change it', async () => {
+  const f = await fixture(), service = new ControlService(path.join(f.dir, 'state'));
+  try {
+    const p = await project(service, f.root), s = service.store.createSprint(p, 'S', 'G', 'main', 'works');
+    s.tasks = [{ id: 'a', title: 'one', acceptance: 'x', dependsOn: [], state: 'todo' }, { id: 'b', title: 'two', acceptance: 'y', dependsOn: ['a'], state: 'todo' }];
+    const key = () => createHash('sha256').update(stableContext(p, s)).digest('hex'), before = key();
+    s.tasks[0].state = 'verified'; s.tasks[0].handoff = 'done';
+    assert.equal(key(), before); assert.match(contextFor(p, s), /verified[\s\S]*done/);
+    await note(service, p.id, s.id, true); assert.notEqual(key(), before);
+  } finally { await service.close(); f.clean(); }
+});
+
+test('only notes that change a sprint context void its approval', async () => {
+  const f = await fixture(), service = new ControlService(path.join(f.dir, 'state'));
+  try {
+    const p = await project(service, f.root), a = service.store.createSprint(p, 'A', 'G', 'main', 'works'), b = service.store.createSprint(p, 'B', 'G', 'main', 'works');
+    const approve = () => { for (const s of [a, b]) { s.state = 'ready'; s.approvedRevision = s.revision; } };
+    approve(); await note(service, p.id, a.id, false);
+    assert.equal(a.state, 'ready'); assert.equal(a.approvedRevision, a.revision);
+    const { noteId } = await note(service, p.id, b.id, true);
+    assert.equal(a.state, 'ready'); assert.equal(a.approvedRevision, a.revision);
+    assert.equal(b.state, 'draft'); assert.equal(b.approvedRevision, undefined);
+    approve(); await service.command({ commandId: uid(), type: 'note.archive', projectId: p.id, payload: { id: noteId, revision: 1 } });
+    assert.equal(a.state, 'ready'); assert.equal(b.state, 'draft');
+  } finally { await service.close(); f.clean(); }
+});
+
+test('old finished receipts are pruned; pending ones stay', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-control-prune-'));
+  try {
+    const store = new ControlStore(dir), day = 24 * 60 * 60_000;
+    for (let i = 0; i < 600; i++) store.data.receipts[`done-${i}`] = { fingerprint: 'x', state: 'done', at: Date.now() - 3 * day };
+    for (let i = 0; i < 10; i++) store.data.receipts[`pending-${i}`] = { fingerprint: 'x', state: 'pending', at: Date.now() - 2 * day };
+    pruneReceipts(store.data, Date.now());
+    assert.equal(Object.keys(store.data.receipts).length, 10);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('snapshot carries only the newest events', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-control-snap-')), service = new ControlService(dir);
+  try {
+    service.store.data.events = Array.from({ length: 1000 }, (_, i) => ({ sequence: i + 1, at: i, projectId: 'p', text: 't' }));
+    const events = service.snapshot().events;
+    assert.equal(events.length, 300); assert.equal(events[299].sequence, 1000);
+  } finally { await service.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a missing project folder is reported plainly', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-control-missing-')), service = new ControlService(dir);
+  try { await assert.rejects(service.command({ commandId: uid(), type: 'project.add', payload: { root: '/nonexistent/path' } }), /Folder not found/); }
+  finally { await service.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

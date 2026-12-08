@@ -3,7 +3,7 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import { Session, SessionOptions, TurnEnd, Answer } from './session';
 import { claudeBin, claudeEnv, sessionExists } from './claude';
-import { ControlStore, ControlProject, ControlSprint, contextFor, validateTasks, uid } from './control-store';
+import { ControlStore, ControlProject, ControlSprint, contextFor, stableContext, validateTasks, uid } from './control-store';
 import * as g from './git';
 import * as C from './checks';
 import { loadPolicy, violations } from './policy';
@@ -57,7 +57,7 @@ export class ControlRuntime {
   private closed = false;
   constructor(readonly store: ControlStore, private deps: RuntimeDeps = {}) {}
   private emit() { this.store.events.emit('change'); }
-  view() { return [...this.live].map(([id, session]) => ({ id, steps: session.steps, asks: [...session.asks.values()], context: session.context })); }
+  view() { return [...this.live].map(([id, session]) => ({ id, steps: session.steps.slice(-40), asks: [...session.asks.values()], context: session.context })); }
   answer(id: string, answer: Answer) {
     if (!this.live.get(id)?.answer(answer)) throw new Error('This question has expired or belongs to a different session.');
   }
@@ -70,7 +70,7 @@ export class ControlRuntime {
       const owner = Number(fs.readFileSync(file, 'utf8').trim());
       let alive = true;
       try { process.kill(owner, 0); } catch (e: any) { alive = e.code !== 'ESRCH'; }
-      if (alive) throw new Error('This project is owned by another JustCode process. Close its legacy board before starting the sprint.');
+      if (alive) throw new Error(`This project is owned by another JustCode process (PID ${owner}). Close its legacy board, or if that process is gone, delete .justcode/runner.lock in the project and try again.`);
       fs.unlinkSync(file);
     }
     fs.writeFileSync(file, String(process.pid), { flag: 'wx', mode: 0o600 });
@@ -142,7 +142,7 @@ export class ControlRuntime {
   async chat(p: ControlProject, s: ControlSprint, text: string) {
     const key = `${s.id}:chat`;
     if (this.live.has(key)) throw new Error('Wait for the current reply or stop it before sending another message.');
-    const context = contextFor(p, s), digest = hash(context);
+    const context = contextFor(p, s), digest = hash(stableContext(p, s));
     const cwd = s.worktree && fs.existsSync(s.worktree) ? s.worktree : p.root;
     let id = s.chat.sessionId;
     if (id && (!sessionExists(cwd, id) || (s.chat.contextTokens ?? 0) > 80000 || s.chat.contextHash !== digest)) {

@@ -61,6 +61,14 @@ export function atomicJson(file: string, value: unknown) {
   } finally { fs.rmSync(tmp, { force: true }); }
 }
 
+// Finished receipts older than a day are dropped once there are many. A client never
+// legitimately retries a command that old; pending receipts are always kept.
+export function pruneReceipts(data: ControlData, now = Date.now()) {
+  const ids = Object.keys(data.receipts);
+  if (ids.length <= 500) return;
+  for (const id of ids) { const r = data.receipts[id]; if (r.state !== 'pending' && now - r.at > 24 * 60 * 60_000) delete data.receipts[id]; }
+}
+
 export class ControlStore {
   data: ControlData;
   readonly events = new EventEmitter();
@@ -72,7 +80,7 @@ export class ControlStore {
       if (this.data.version !== 1 || !Array.isArray(this.data.projects) || !this.data.receipts) throw new Error('Unsupported or corrupt control.json. Restore a backup; the file was not overwritten.');
     } else this.data = { version: 1, revision: 0, sequence: 0, projects: [], events: [], receipts: {} };
   }
-  save() { this.data.revision++; atomicJson(this.file, this.data); this.events.emit('change'); }
+  save() { pruneReceipts(this.data); this.data.revision++; atomicJson(this.file, this.data); this.events.emit('change'); }
   project(id: unknown) {
     const p = this.data.projects.find(x => x.id === id);
     if (!p) throw new Error('Unknown project.');
@@ -108,6 +116,7 @@ export class ControlStore {
   }
 }
 
+// Execution order is the array order; dependsOn only documents the predecessor and must point to an earlier task.
 export function validateTasks(tasks: ControlTask[]) {
   if (!tasks.length) throw new Error('Add at least one task before approving this sprint.');
   const seen = new Set<string>();
@@ -119,15 +128,26 @@ export function validateTasks(tasks: ControlTask[]) {
   }
 }
 
+// Notes that actually reach Claude for this sprint.
+export const effectiveNotes = (p: ControlProject, s: ControlSprint) =>
+  p.notes.filter(n => !n.archived && n.confirmed && (!n.sprintId ? n.pinned || n.kind === 'constraint' : n.sprintId === s.id));
+
+// Stable part of the context: goal, acceptance, plan and authoritative notes.
+// Task progress is excluded on purpose so the chat session is not rotated per checkpoint.
+export function stableContext(p: ControlProject, s: ControlSprint): string {
+  return [
+    `Project: ${p.name}\nSprint: ${s.name}\nGoal: ${s.goal}\nAcceptance: ${s.acceptance}\nPlan revision: ${s.revision}`,
+    'Current authoritative notes (these supersede earlier versions in this conversation):',
+    ...effectiveNotes(p, s).map(n => `[${n.id} revision ${n.revision}, ${n.kind}${n.head ? `, recorded at ${n.head}; recheck code facts against current HEAD` : ''}] ${n.title}\n${n.body}`),
+    'Planned tasks:', ...s.tasks.map(t => `- ${t.id}: ${t.title}\n  Done when: ${t.acceptance}`),
+  ].join('\n\n');
+}
+
 // Authoritative constraints are never silently truncated. Notes remain searchable
 // on disk; only this scope's current confirmed notes enter the prompt.
 export function contextFor(p: ControlProject, s: ControlSprint): string {
-  const notes = p.notes.filter(n => !n.archived && n.confirmed && (!n.sprintId ? n.pinned || n.kind === 'constraint' : n.sprintId === s.id));
-  const body = [
-    `Project: ${p.name}\nSprint: ${s.name}\nGoal: ${s.goal}\nAcceptance: ${s.acceptance}\nPlan revision: ${s.revision}`,
-    'Current authoritative notes (these supersede earlier versions in this conversation):',
-    ...notes.map(n => `[${n.id} revision ${n.revision}, ${n.kind}${n.head ? `, recorded at ${n.head}; recheck code facts against current HEAD` : ''}] ${n.title}\n${n.body}`),
-    'Tasks:', ...s.tasks.map(t => `- ${t.id}: ${t.title} [${t.state}]\n  Done when: ${t.acceptance}${t.handoff ? `\n  Handoff: ${t.handoff.slice(0, 1800)}` : ''}`),
+  const body = [stableContext(p, s), 'Task progress:',
+    ...s.tasks.map(t => `- ${t.id}: ${t.title} [${t.state}]${t.handoff ? `\n  Handoff: ${t.handoff.slice(0, 1800)}` : ''}`),
   ].join('\n\n');
   if (body.length > 48000) throw new Error('Required sprint context exceeds 48,000 characters. Narrow the plan or archive irrelevant notes; no constraints were dropped.');
   return body;
