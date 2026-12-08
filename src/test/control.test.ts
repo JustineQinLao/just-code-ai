@@ -192,9 +192,9 @@ test('old finished receipts are pruned; pending ones stay', () => {
 test('snapshot carries only the newest events', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-control-snap-')), service = new ControlService(dir);
   try {
-    service.store.data.events = Array.from({ length: 1000 }, (_, i) => ({ sequence: i + 1, at: i, projectId: 'p', text: 't' }));
+    service.store.data.events = Array.from({ length: 1000 }, (_, i) => ({ sequence: i + 1, at: i, projectId: i ? 'busy' : 'quiet', text: 't' }));
     const events = service.snapshot().events;
-    assert.equal(events.length, 300); assert.equal(events[299].sequence, 1000);
+    assert.equal(events.length, 101); assert.equal(events[0].projectId, 'quiet'); assert.equal(events[100].sequence, 1000);
   } finally { await service.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -202,4 +202,41 @@ test('a missing project folder is reported plainly', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-control-missing-')), service = new ControlService(dir);
   try { await assert.rejects(service.command({ commandId: uid(), type: 'project.add', payload: { root: '/nonexistent/path' } }), /Folder not found/); }
   finally { await service.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a resumed sprint chat receives new task progress once', async () => {
+  const f = await fixture(), prompts: string[] = [];
+  const service = new ControlService(path.join(f.dir, 'state'), { bin: () => '/fake/claude', sessionExists: () => true,
+    makeSession: o => { const s = new FakeSession(o); const start = s.start.bind(s); s.start = p => { prompts.push(p ?? ''); return start(p); }; return s; } });
+  try {
+    const p = await project(service, f.root), s = service.store.createSprint(p, 'S', 'G', 'main', 'works');
+    s.tasks = [{ id: 'a', title: 'one', acceptance: 'x', dependsOn: [], state: 'todo' }];
+    await service.runtime.chat(p, s, 'hello');
+    s.tasks[0].state = 'verified'; s.tasks[0].handoff = 'built the thing';
+    await service.runtime.chat(p, s, 'what is left?');
+    await service.runtime.chat(p, s, 'thanks');
+    assert.match(prompts[1], /built the thing/); assert.doesNotMatch(prompts[1], /sprint planning conversation/);
+    assert.doesNotMatch(prompts[2], /built the thing/); assert.equal(s.chat.pastSessions.length, 0);
+  } finally { await service.close(); f.clean(); }
+});
+
+test('a confirmed note saved mid-run leaves the sprint draft, not blocked', async () => {
+  const f = await fixture(), service = new ControlService(path.join(f.dir, 'state'), { bin: () => '/fake/claude', makeSession: o => new FakeSession(o, true) });
+  try {
+    const p = await project(service, f.root), s = service.store.createSprint(p, 'S', 'G', 'main', 'works');
+    s.tasks = [{ id: 't', title: 'build', acceptance: 'works', dependsOn: [], state: 'todo' }]; s.approvedRevision = s.revision;
+    service.runtime.queue(p, s); await waitFor(() => service.runtime.live.size > 0);
+    await note(service, p.id, s.id, true);
+    await new Promise(r => setTimeout(r, 200));
+    assert.equal(s.state, 'draft'); assert.equal(s.error, undefined);
+  } finally { await service.close(); f.clean(); }
+});
+
+test('read-only commands leave no stored result', async () => {
+  const f = await fixture(), service = new ControlService(path.join(f.dir, 'state'));
+  try {
+    const p = await project(service, f.root), s = service.store.createSprint(p, 'S', 'G', 'main', 'works'), commandId = uid();
+    const r = await service.command({ commandId, type: 'sprint.context', projectId: p.id, sprintId: s.id }) as any;
+    assert.match(r.text, /Goal: G/); assert.equal(service.store.data.receipts[commandId], undefined);
+  } finally { await service.close(); f.clean(); }
 });

@@ -10,7 +10,7 @@ export interface ControlTask {
   sessionId?: string; handoff?: string;
 }
 export interface Conversation {
-  sessionId?: string; pastSessions: string[]; contextHash?: string; contextTokens?: number;
+  sessionId?: string; pastSessions: string[]; contextHash?: string; contextTokens?: number; progressHash?: string;
   messages: { id: string; role: 'user' | 'assistant' | 'error'; text: string; at: number }[];
 }
 export interface ControlSprint {
@@ -143,12 +143,14 @@ export function stableContext(p: ControlProject, s: ControlSprint): string {
   ].join('\n\n');
 }
 
+export const progressContext = (s: ControlSprint) => ['Task progress:',
+  ...s.tasks.map(t => `- ${t.id}: ${t.title} [${t.state}]${t.handoff ? `\n  Handoff: ${t.handoff.slice(0, 1800)}` : ''}`),
+].join('\n\n');
+
 // Authoritative constraints are never silently truncated. Notes remain searchable
 // on disk; only this scope's current confirmed notes enter the prompt.
 export function contextFor(p: ControlProject, s: ControlSprint): string {
-  const body = [stableContext(p, s), 'Task progress:',
-    ...s.tasks.map(t => `- ${t.id}: ${t.title} [${t.state}]${t.handoff ? `\n  Handoff: ${t.handoff.slice(0, 1800)}` : ''}`),
-  ].join('\n\n');
+  const body = [stableContext(p, s), progressContext(s)].join('\n\n');
   if (body.length > 48000) throw new Error('Required sprint context exceeds 48,000 characters. Narrow the plan or archive irrelevant notes; no constraints were dropped.');
   return body;
 }

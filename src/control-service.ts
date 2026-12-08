@@ -8,9 +8,21 @@ import * as C from './checks';
 
 export interface ControlCommand { commandId: string; type: string; projectId?: string; sprintId?: string; revision?: number; payload?: Record<string, any> }
 const kinds = new Set(['decision', 'constraint', 'fact', 'question', 'discovery', 'next']);
+// Their results can be large and repeating them is harmless, so no receipt is kept.
+const readOnlyCommands = new Set(['sprint.context', 'sprint.diff']);
 const safeUrl = (url: unknown) => { try { return ['http:', 'https:'].includes(new URL(String(url)).protocol); } catch { return false; } };
 
 const realDir = (value: unknown) => { const given = textField(value, 'Project folder', 4096); try { return fs.realpathSync(given); } catch { throw new Error(`Folder not found: ${given}`); } };
+
+// Capped per project, so a busy project cannot push a quiet one out of its own briefing.
+function recentPerProject<T extends { projectId: string }>(events: T[], max: number): T[] {
+  const seen = new Map<string, number>(), kept: T[] = [];
+  for (let i = events.length - 1; i >= 0; i--) {
+    const n = seen.get(events[i].projectId) ?? 0;
+    if (n < max) { kept.push(events[i]); seen.set(events[i].projectId, n + 1); }
+  }
+  return kept.reverse();
+}
 
 export class ControlService {
   readonly store: ControlStore;
@@ -22,13 +34,14 @@ export class ControlService {
       projects: this.store.data.projects.map(p => ({ ...p, available: fs.existsSync(p.root),
         detectedChecks: fs.existsSync(p.root) ? C.checksFor(p.root, p.checks) : [],
         sprints: p.sprints.map(s => ({ ...s, chat: { ...s.chat, messages: s.chat.messages.slice(-50) } })),
-      })), events: this.store.data.events.slice(-300), live: this.runtime.view() };
+      })), events: recentPerProject(this.store.data.events, 100), live: this.runtime.view() };
   }
   command(c: ControlCommand): Promise<unknown> {
     const run = this.serial.then(() => this.apply(c)); this.serial = run.catch(() => undefined); return run;
   }
   private async apply(c: ControlCommand) {
     if (!c || typeof c !== 'object' || !/^[\w-]{8,100}$/.test(c.commandId) || typeof c.type !== 'string') throw new Error('Invalid command envelope.');
+    if (readOnlyCommands.has(c.type)) return this.dispatch(c);
     const fingerprint = createHash('sha256').update(JSON.stringify(c)).digest('hex');
     const previous = this.store.data.receipts[c.commandId];
     if (previous) {

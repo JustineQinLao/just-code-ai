@@ -3,7 +3,7 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import { Session, SessionOptions, TurnEnd, Answer } from './session';
 import { claudeBin, claudeEnv, sessionExists } from './claude';
-import { ControlStore, ControlProject, ControlSprint, contextFor, stableContext, validateTasks, uid } from './control-store';
+import { ControlStore, ControlProject, ControlSprint, contextFor, stableContext, progressContext, validateTasks, uid } from './control-store';
 import * as g from './git';
 import * as C from './checks';
 import { loadPolicy, violations } from './policy';
@@ -15,7 +15,7 @@ export interface AgentSession {
   on(ev: any, fn: (...args: any[]) => void): unknown;
   start(prompt?: string): Promise<void>; kill(): void; close(): void; answer(a: Answer): boolean;
 }
-export interface RuntimeDeps { makeSession?: (o: SessionOptions) => AgentSession; bin?: () => string | undefined }
+export interface RuntimeDeps { makeSession?: (o: SessionOptions) => AgentSession; bin?: () => string | undefined; sessionExists?: typeof sessionExists }
 const samePath = (a: string, b: string) => path.resolve(a) === path.resolve(b);
 const inDir = (base: string, file: string) => { const r = path.relative(base, file); return !r.startsWith('..' + path.sep) && r !== '..' && !path.isAbsolute(r); };
 function resolvedFile(file: string) {
@@ -56,6 +56,7 @@ export class ControlRuntime {
   private working?: string;
   private closed = false;
   constructor(readonly store: ControlStore, private deps: RuntimeDeps = {}) {}
+  private hasSession(cwd: string, id: string) { return (this.deps.sessionExists ?? sessionExists)(cwd, id); }
   private emit() { this.store.events.emit('change'); }
   view() { return [...this.live].map(([id, session]) => ({ id, steps: session.steps.slice(-40), asks: [...session.asks.values()], context: session.context })); }
   answer(id: string, answer: Answer) {
@@ -105,7 +106,7 @@ export class ControlRuntime {
     if (!bin) throw new Error('Claude Code was not found. Install/sign in to Claude Code, then try again.');
     const id = sessionId ?? uid();
     const session: AgentSession = (this.deps.makeSession ?? (o => new Session(o)))({
-      bin, cwd, sessionId: id, resume: !!sessionId && sessionExists(cwd, id), mode: 'default',
+      bin, cwd, sessionId: id, resume: !!sessionId && this.hasSession(cwd, id), mode: 'default',
       model: p.model, effort: p.effort || undefined, isolatedSettings: true,
       maxBudgetUsd: this.remaining(p, s), tools: readOnly ? ['Read', 'Glob', 'Grep', 'AskUserQuestion'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'AskUserQuestion'],
       allowed: readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)'],
@@ -142,10 +143,10 @@ export class ControlRuntime {
   async chat(p: ControlProject, s: ControlSprint, text: string) {
     const key = `${s.id}:chat`;
     if (this.live.has(key)) throw new Error('Wait for the current reply or stop it before sending another message.');
-    const context = contextFor(p, s), digest = hash(stableContext(p, s));
+    const context = contextFor(p, s), digest = hash(stableContext(p, s)), progress = progressContext(s), progressDigest = hash(progress);
     const cwd = s.worktree && fs.existsSync(s.worktree) ? s.worktree : p.root;
     let id = s.chat.sessionId;
-    if (id && (!sessionExists(cwd, id) || (s.chat.contextTokens ?? 0) > 80000 || s.chat.contextHash !== digest)) {
+    if (id && (!this.hasSession(cwd, id) || (s.chat.contextTokens ?? 0) > 80000 || s.chat.contextHash !== digest)) {
       s.chat.pastSessions.push(id); id = undefined;
     }
     // The complete chat transcript remains on disk. A fresh session uses selected
@@ -155,8 +156,8 @@ export class ControlRuntime {
     s.chat.messages.push({ id: uid(), role: 'user', text, at: Date.now() }); this.store.save();
     const instruction = 'You are the sprint planning conversation. Read-only. When asked to plan, finish with a ```justcode-plan JSON block containing an array of {"title":"...","acceptance":"..."}. Return an ordered, sequential plan, with concrete acceptance criteria. Proposed notes may use a ```justcode-notes JSON array of {"title":"...","body":"...","kind":"decision|constraint|fact|question|discovery|next"}. Suggestions are not confirmed decisions.';
     try {
-      const r = await this.turn(p, s, key, cwd, `${!id ? `${instruction}\n${context}\nRecent exchange:\n${recent}\n` : ''}\nUser: ${text}`, true, s.chat.sessionId);
-      s.chat.sessionId = r.sessionId; s.chat.contextHash = digest;
+      const r = await this.turn(p, s, key, cwd, `${!id ? `${instruction}\n${context}\nRecent exchange:\n${recent}\n` : s.chat.progressHash !== progressDigest ? `${progress}\n` : ''}\nUser: ${text}`, true, s.chat.sessionId);
+      s.chat.sessionId = r.sessionId; s.chat.contextHash = digest; s.chat.progressHash = progressDigest;
       s.chat.messages.push({ id: uid(), role: 'assistant', text: r.text, at: Date.now() });
       this.store.event(p, 'Sprint conversation updated', s);
     } catch (e: any) { s.chat.messages.push({ id: uid(), role: 'error', text: e.message, at: Date.now() }); this.store.save(); throw e; }
@@ -182,7 +183,7 @@ export class ControlRuntime {
       const s = p.sprints.find(x => x.state === 'queued'); if (!s) continue;
       this.working = s.id;
       void this.execute(p, s).catch(e => {
-        if (s.state !== 'paused') { s.state = 'blocked'; s.error = String(e.message); this.store.event(p, s.error, s); }
+        if (!this.controllers.get(s.id)?.signal.aborted && s.state !== 'paused') { s.state = 'blocked'; s.error = String(e.message); this.store.event(p, s.error, s); }
       }).finally(() => { this.working = undefined; this.controllers.delete(s.id); this.pump(); });
       return;
     }
