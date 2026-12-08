@@ -3,7 +3,7 @@
   'use strict';
   const $ = s => document.querySelector(s), esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmt = n => new Date(n).toLocaleString(), money = n => '$' + Number(n || 0).toFixed(2);
-  let state, online = false, stream, toastTimer, filter = '', mode = 'all';
+  let state, online = false, stream, toastTimer, filter = '', mode = 'all', pendingG = false;
   let view = { project: '', sprint: '', tab: 'overview', page: 'projects' };
   const remembered = JSON.parse(sessionStorage.getItem('jc.views') || '{}'), drafts = {}, visited = {}, diffCache = {};
   const project = () => state?.projects.find(p => p.id === view.project), sprint = () => project()?.sprints.find(s => s.id === view.sprint);
@@ -20,10 +20,12 @@
   }
   function remember() { if (view.project) remembered[view.project] = {...view,scroll:$('#main').scrollTop,drawerScroll:$('#drawer').scrollTop}; sessionStorage.setItem('jc.views',JSON.stringify(remembered)); }
   function navigate(p, s, tab) {
+    const closed = s === '' ? view.sprint : '';
     remember(); view = p ? {...(remembered[p] || {project:p,sprint:'',tab:'overview',page:'projects'}),project:p} : {project:'',sprint:'',tab:'overview',page:'projects'};
     if (s !== undefined) view.sprint = s; if (tab) view.tab = tab;
     location.hash = new URLSearchParams({project:view.project,sprint:view.sprint,tab:view.tab,page:view.page}).toString(); render();
     $('#drawer').scrollTop = remembered[p]?.drawerScroll || 0;
+    if (closed) document.querySelector(`[data-action="sprint"][data-id="${closed}"]`)?.focus();
     const pr = project(); if (pr && visited[p] === undefined) { visited[p] = pr.lastVisited; void command('project.visit',{sequence:state.sequence},pr,undefined).catch(e=>toast(e.message)); }
   }
   function parseHash() { const h = new URLSearchParams(location.hash.slice(1)); if (h.has('project')) view = {project:h.get('project')||'',sprint:h.get('sprint')||'',tab:h.get('tab')||'overview',page:h.get('page')||'projects'}; }
@@ -40,11 +42,13 @@
     if (!state) return;
     const focus=preserve(), scroll=$('#drawer').scrollTop, p=project(), s=sprint();
     const waiting=state.projects.reduce((n,p)=>n+p.sprints.filter(need).length,0)+state.live.reduce((n,x)=>n+x.asks.length,0);
-    $('#sidebar').innerHTML=`<div class="brand"><span>◆</span> JustCode</div><nav>${btn('All projects','home','','nav '+(!p&&view.page==='projects'?'selected':''))}${btn(`Needs you <span class="pill">${waiting}</span>`,'inbox','','nav '+(view.page==='inbox'?'selected':''))}<div class="nav-label">Your workspace</div>${[...state.projects].sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.lastVisited-a.lastVisited).map(x=>btn(`<span class="name">${x.pinned?'★ ':''}${esc(x.name)}</span><span class="pill">${x.sprints.filter(y=>y.state==='running').length || x.sprints.filter(need).length || ''}</span>`,'project',`data-id="${x.id}"`,'nav '+(x.id===view.project?'selected':''))).join('')}${btn('+ Add project','add-project','','nav')}</nav><div class="service"><span class="dot ${online?'':'off'}"></span>${online?'Local service connected':'Reconnecting…'}<p>Work continues when you close this tab.</p></div>`;
+    $('#sidebar').innerHTML=`<div class="brand"><span>◆</span> JustCode</div><nav>${btn('All projects','home','','nav '+(!p&&view.page==='projects'?'selected':''))}${btn(`Needs you <span class="pill">${waiting}</span>`,'inbox','','nav '+(view.page==='inbox'?'selected':''))}<div class="nav-label">Your workspace</div>${[...state.projects].sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.lastVisited-a.lastVisited).map(x=>btn(`<span class="name">${x.pinned?'★ ':''}${esc(x.name)}</span><span class="pill">${x.sprints.filter(y=>y.state==='running').length || x.sprints.filter(need).length || ''}</span>`,'project',`data-id="${x.id}" aria-current="${x.id===view.project?'page':'false'}"`,'nav '+(x.id===view.project?'selected':''))).join('')}${btn('+ Add project','add-project','','nav')}</nav><div class="service"><span class="dot ${online?'':'off'}"></span>${online?'Local service connected':'Reconnecting…'}<p>Work continues when you close this tab.</p></div>`;
     if (view.page==='inbox') renderInbox(); else if (p) renderProject(p); else renderPortfolio();
     $('#drawer').hidden=!s;
     if(s){renderDrawer(p,s);$('#drawer').scrollTop=scroll;}
     restore(focus);
+    const waitingAsk=state.live.some(x=>x.asks.length);
+    document.title=(waitingAsk?'● ':'')+[s?.name,p?.name,view.page==='inbox'?'Needs you':'','JustCode'].filter(Boolean).join(' · ');
   }
   function renderPortfolio() {
     const all=state.projects.flatMap(p=>p.sprints), running=all.filter(s=>s.state==='running').length, waiting=all.filter(need).length;
@@ -76,7 +80,11 @@
       const live=run.find(x=>x.id.endsWith(':chat'));
       return `${asks}<div class="row wrap">${btn('Ask Claude to plan','plan-chat')}${btn('Use proposed plan','use-plan')}${btn('Save suggested notes','suggested-notes')}${btn('Preview context','context')}</div>${s.chat.messages.map(m=>`<div class="message ${m.role}"><small>${m.role} · ${fmt(m.at)}</small>${esc(m.text)}</div>`).join('')}${live?`<div class="message"><small>Claude is working</small>${esc(live.steps.filter(x=>x.kind==='say'||x.kind==='tool').slice(-8).map(x=>x.text).join('\n'))}</div>`:''}<form id="chat-form" class="composer"><textarea id="draft-${s.id}" placeholder="Discuss this sprint. Important decisions can be saved as notes." aria-label="Message for this sprint"></textarea><div class="row between"><small>Conversation belongs to this sprint.</small><button class="primary" ${live?'disabled':''}>Send</button></div></form>`;
     }
-    if(view.tab==='tasks')return `<div class="row wrap">${btn('+ Task','add-task')}${btn('Edit draft plan','edit-plan')}${btn('Use Claude’s plan','use-plan')}</div><div class="spacer"></div>${s.tasks.map((t,i)=>`<article class="task"><div class="row between"><b>${i+1}. ${esc(t.title)}</b>${badge(t.state)}</div>${t.dependsOn.length?`<small class="muted">runs after #${s.tasks.findIndex(x=>x.id===t.dependsOn[0])+1}</small>`:''}<p class="prose">${esc(t.acceptance)}</p>${t.startHead?`<small class="mono">${esc(t.startHead.slice(0,10))} → ${esc(t.endHead?.slice(0,10)||'in progress')}</small>`:''}${t.handoff?`<details><summary>Checkpoint handoff</summary><p class="prose">${esc(t.handoff)}</p></details>`:''}</article>`).join('')||'<p class="muted">Ask Claude for a plan or add tasks yourself.</p>'}`;
+    if(view.tab==='tasks'){
+      const lanes=[['todo','Planned'],['working','Working'],['verified','Verified']];
+      const card=(t,i)=>`<article class="task"><div class="row between"><b>${i+1}. ${esc(t.title)}</b>${badge(t.state)}</div>${t.dependsOn.length?`<small class="muted">runs after #${s.tasks.findIndex(x=>x.id===t.dependsOn[0])+1}</small>`:''}<p class="prose">${esc(t.acceptance)}</p>${t.startHead?`<small class="mono">${esc(t.startHead.slice(0,10))} → ${esc(t.endHead?.slice(0,10)||'in progress')}</small>`:''}${t.handoff?`<details><summary>Checkpoint handoff</summary><p class="prose">${esc(t.handoff)}</p></details>`:''}</article>`;
+      return `<div class="row wrap">${btn('+ Task','add-task')}${btn('Edit draft plan','edit-plan')}${btn('Use Claude’s plan','use-plan')}</div><div class="spacer"></div>${s.tasks.length?`<div class="board lanes-3">${lanes.map(([key,title])=>`<section class="lane"><h3>${title} · ${s.tasks.filter(t=>t.state===key).length}</h3>${s.tasks.map((t,i)=>t.state===key?card(t,i):'').join('')}</section>`).join('')}</div>`:'<p class="muted">Ask Claude for a plan or add tasks yourself.</p>'}`;
+    }
     if(view.tab==='memory')return `${btn('Preview what Claude receives','context')}<div class="spacer"></div>${notesHtml(p,s)}`;
     if(view.tab==='activity')return `${asks}${run.map(x=>`<h3>${esc(x.id.split(':').pop())}</h3><pre>${esc(x.steps.slice(-30).map(t=>t.text).join('\n'))}</pre>`).join('')}<ul class="timeline">${state.events.filter(e=>e.sprintId===s.id).reverse().map(e=>`<li><time>${fmt(e.at)}</time>${esc(e.text)}</li>`).join('')}</ul>`;
     if(view.tab==='changes')return `${asks}<div class="row wrap">${btn('Load diff','diff')}${s.state==='ready'?btn('Review & merge sprint','merge','','primary'):''}</div><p class="mono">${esc(s.verifiedTarget?.slice(0,12)||s.baseHead?.slice(0,12)||'No base yet')} → ${esc(s.verifiedHead?.slice(0,12)||'Not verified')}</p><h3>Checks</h3>${s.checks.map(c=>`<div class="check ${c.ok?'pass':'fail'}">${c.ok?'✓':'×'} ${esc(c.cmd)} · ${Math.round(c.ms/1000)}s${c.tail?`<pre>${esc(c.tail)}</pre>`:''}</div>`).join('')||'<p class="muted">Checks have not run.</p>'}<h3>Review</h3><pre>${esc(s.review||'Review has not run.')}</pre>${diffCache[s.id]?`<h3>Diff</h3><pre>${esc(diffCache[s.id])}</pre>`:''}`;
@@ -132,7 +140,16 @@
   document.addEventListener('change',e=>{if(e.target.id==='project-filter'){mode=e.target.value;render();}});
   window.addEventListener('hashchange',()=>{parseHash();render();});
   window.addEventListener('beforeunload',remember);
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#dialog').open&&view.sprint)navigate(view.project,'');});
+  document.addEventListener('keydown',e=>{
+    if($('#dialog').open||e.metaKey||e.ctrlKey||e.altKey)return;
+    if(e.key==='Escape'&&view.sprint){navigate(view.project,'');return;}
+    if(e.target.matches('input,textarea,select'))return;
+    const afterG=pendingG;pendingG=false;
+    if(e.key==='/'){e.preventDefault();($('#note-search')||$('#project-search'))?.focus();}
+    else if(afterG&&e.key==='h')navigate('');
+    else if(afterG&&e.key==='i')document.querySelector('[data-action="inbox"]').click();
+    else if(e.key==='g'){pendingG=true;setTimeout(()=>pendingG=false,800);}
+  });
   async function boot(){
     const params=new URLSearchParams(location.hash.slice(1)),token=params.get('connect');
     if(token){history.replaceState(null,'','/');await api('/api/bootstrap',{token});}
