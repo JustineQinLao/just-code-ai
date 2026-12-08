@@ -58,6 +58,22 @@ Press **?** on the board for the full guide.
 - **Budgets and rules:** a cost limit per task and sprint, and files Claude may not change, in `.justcode/policy.json`.
 - **Stays out of your repo:** everything JustCode keeps is in `.justcode/`, which is never committed.
 
+## Local control center (browser)
+
+One page for all your projects, served on your computer.
+
+**Start it:** run **JustCode: Open Local Control Center**, or from a source checkout `node out/cli.js start`
+(also `status`, `stop` and `open`). It listens only on `127.0.0.1:7979`; change the port with `--port`.
+The sign-in link works once and keeps you signed in for 12 hours. `node out/cli.js open` prints a new one.
+
+**A sprint:** you write a goal, Claude proposes a plan, you approve it with a budget. Tasks then run one after
+another in `.justcode/sprints/<id>` on the branch `jc/control-<id>`, each with your checks and an AI review.
+Nothing reaches your target branch until you approve one final merge.
+
+Work continues when you close the tab or VS Code, but not while the computer sleeps or is off. The service
+and the board must not run the same project at once. If you see "owned by another JustCode process", close
+that project's board, or if that process is gone, delete `.justcode/runner.lock` in the project and try again.
+
 ## Safety
 
 - Every change waits for you: a branch task until you press **✓ Merge**, a task in your project folder until you

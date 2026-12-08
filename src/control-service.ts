@@ -9,7 +9,7 @@ import * as C from './checks';
 export interface ControlCommand { commandId: string; type: string; projectId?: string; sprintId?: string; revision?: number; payload?: Record<string, any> }
 const kinds = new Set(['decision', 'constraint', 'fact', 'question', 'discovery', 'next']);
 // Their results can be large and repeating them is harmless, so no receipt is kept.
-const readOnlyCommands = new Set(['sprint.context', 'sprint.diff']);
+const readOnlyCommands = new Set(['sprint.context', 'sprint.diff', 'legacy.list']);
 const safeUrl = (url: unknown) => { try { return ['http:', 'https:'].includes(new URL(String(url)).protocol); } catch { return false; } };
 
 const realDir = (value: unknown) => { const given = textField(value, 'Project folder', 4096); try { return fs.realpathSync(given); } catch { throw new Error(`Folder not found: ${given}`); } };
@@ -132,6 +132,12 @@ export class ControlService {
       await g.git(p.root, ['rev-parse', '--verify', `refs/heads/${target}`]);
       const s = this.store.createSprint(p, textField(v.name, 'Sprint name', 300), textField(v.goal, 'Goal'), target, textField(v.acceptance, 'Acceptance criteria'));
       return { sprintId: s.id };
+    }
+    if (c.type === 'legacy.list') {
+      const file = path.join(p.root, '.justcode', 'board.json');
+      if (!fs.existsSync(file)) return { sprints: [] };
+      const b = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return { sprints: (b.sprints ?? []).filter((x: any) => !x.closed).map((x: any) => ({ id: x.id, name: x.name, open: (b.tasks ?? []).filter((t: any) => t.sprintId === x.id && !t.archived && !t.chat && t.status !== 'done').length })) };
     }
     if (c.type === 'legacy.import') {
       const file = path.join(p.root, '.justcode', 'board.json');

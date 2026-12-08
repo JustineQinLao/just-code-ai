@@ -113,10 +113,11 @@
           "enum": [
             "sonnet",
             "opus",
-            "haiku"
+            "haiku",
+            "fable"
           ],
           "default": "sonnet",
-          "description": "The Claude model for chat, planning, tasks and reviews. One model keeps the shared project session's memory."
+          "description": "The Claude model for chat, planning, tasks and reviews. One model keeps the shared project session's memory. fable needs a recent Claude Code CLI and an account that has it."
         },
         "justCode.taskEffort": {
           "type": "string",

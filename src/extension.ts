@@ -74,7 +74,10 @@ export function activate(context: vscode.ExtensionContext) {
       const cli = vscode.Uri.joinPath(context.extensionUri, 'out', 'cli.js').fsPath;
       const run = (args: string[]) => new Promise<void>((resolve, reject) => execFile(process.execPath, [cli, ...args],
         { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 20000 }, error => error ? reject(error) : resolve()));
-      try { await run(['start', '--no-open']); await run(['open']); }
+      try {
+        await run(['start', '--no-open']); await run(['open']);
+        void vscode.window.showInformationMessage('JustCode control center opened in your browser. Legacy boards for these projects are paused while the service owns them.');
+      }
       catch (e: any) { void vscode.window.showErrorMessage(`Could not open the local control center: ${e.message}`); }
     }),
     vscode.commands.registerCommand('justCode.open', () => open()),

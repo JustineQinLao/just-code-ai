@@ -240,3 +240,21 @@ test('read-only commands leave no stored result', async () => {
     assert.match(r.text, /Goal: G/); assert.equal(service.store.data.receipts[commandId], undefined);
   } finally { await service.close(); f.clean(); }
 });
+
+test('legacy sprints are listed and copied as drafts without touching the old board', async () => {
+  const f = await fixture(), service = new ControlService(path.join(f.dir, 'state'));
+  try {
+    const p = await project(service, f.root);
+    assert.deepEqual(await service.command({ commandId: uid(), type: 'legacy.list', projectId: p.id }), { sprints: [] });
+    fs.mkdirSync(path.join(f.root, '.justcode'), { recursive: true });
+    const file = path.join(f.root, '.justcode', 'board.json');
+    const board = JSON.stringify({ sprints: [{ id: 's1', name: 'Old' }, { id: 's2', name: 'Shut', closed: true }],
+      tasks: [{ id: 't1', title: 'open one', sprintId: 's1', status: 'todo' }, { id: 't2', title: 'finished', sprintId: 's1', status: 'done' }] });
+    fs.writeFileSync(file, board);
+    assert.deepEqual(await service.command({ commandId: uid(), type: 'legacy.list', projectId: p.id }), { sprints: [{ id: 's1', name: 'Old', open: 1 }] });
+    const { sprintId } = await service.command({ commandId: uid(), type: 'legacy.import', projectId: p.id, payload: { id: 's1' } }) as any;
+    const s = service.store.sprint(p, sprintId);
+    assert.deepEqual(s.tasks.map(t => t.title), ['open one']); assert.equal(s.state, 'draft'); assert.equal(s.approvedRevision, undefined);
+    assert.equal(fs.readFileSync(file, 'utf8'), board);
+  } finally { await service.close(); f.clean(); }
+});
