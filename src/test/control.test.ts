@@ -68,7 +68,7 @@ test('restart marks interrupted work paused and does not replay external operati
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jc-control-recover-'));
   try {
     const store=new ControlStore(dir);
-    store.data.projects.push({id:'p',name:'P',root:'/missing',commonDir:'/missing',pinned:false,checks:'auto',model:'sonnet',effort:'medium',sprints:[],notes:[],lastVisited:0,links:[]});
+    store.data.projects.push({id:'p',name:'P',root:'/missing',commonDir:'/missing',pinned:false,checks:'auto',model:'sonnet',effort:'medium',sprints:[],notes:[],lastVisited:0,links:[],talk:{messages:[]},jobs:[]});
     const s=store.createSprint(store.data.projects[0],'Sprint','Goal','main','works');s.state='running';
     store.data.receipts.x={fingerprint:'x',state:'pending',at:Date.now()};store.save();
     const reload=new ControlStore(dir);reload.recover();assert.equal(reload.data.projects[0].sprints[0].state,'paused');assert.equal(reload.data.receipts.x.state,'failed');

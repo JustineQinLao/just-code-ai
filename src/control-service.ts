@@ -3,13 +3,14 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import { ControlStore, ControlProject, ControlSprint, ControlNote, textField, uid, validateTasks, contextFor, stableContext } from './control-store';
 import { ControlRuntime, RuntimeDeps } from './control-runtime';
+import { ControlWork, startScript } from './control-work';
 import * as g from './git';
 import * as C from './checks';
 
 export interface ControlCommand { commandId: string; type: string; projectId?: string; sprintId?: string; revision?: number; payload?: Record<string, any> }
 const kinds = new Set(['decision', 'constraint', 'fact', 'question', 'discovery', 'next']);
 // Their results can be large and repeating them is harmless, so no receipt is kept.
-const readOnlyCommands = new Set(['sprint.context', 'sprint.diff', 'legacy.list']);
+const readOnlyCommands = new Set(['sprint.context', 'sprint.diff', 'legacy.list', 'job.diff']);
 const safeUrl = (url: unknown) => { try { return ['http:', 'https:'].includes(new URL(String(url)).protocol); } catch { return false; } };
 
 const realDir = (value: unknown) => { const given = textField(value, 'Project folder', 4096); try { return fs.realpathSync(given); } catch { throw new Error(`Folder not found: ${given}`); } };
@@ -27,14 +28,21 @@ function recentPerProject<T extends { projectId: string }>(events: T[], max: num
 export class ControlService {
   readonly store: ControlStore;
   readonly runtime: ControlRuntime;
+  readonly work: ControlWork;
   private serial: Promise<unknown> = Promise.resolve();
-  constructor(dir: string, deps: RuntimeDeps = {}) { this.store = new ControlStore(dir); this.store.recover(); this.runtime = new ControlRuntime(this.store, deps); }
+  constructor(dir: string, deps: RuntimeDeps = {}) {
+    this.store = new ControlStore(dir); this.store.recover(); this.runtime = new ControlRuntime(this.store, deps);
+    this.work = new ControlWork(this.store, p => this.runtime.acquire(p), deps, dir);
+    for (const p of this.store.data.projects) if (fs.existsSync(p.root)) void this.work.prune(p).catch(() => undefined);
+  }
   snapshot() {
     return { revision: this.store.data.revision, sequence: this.store.data.sequence,
       projects: this.store.data.projects.map(p => ({ ...p, available: fs.existsSync(p.root),
         detectedChecks: fs.existsSync(p.root) ? C.checksFor(p.root, p.checks) : [],
         sprints: p.sprints.map(s => ({ ...s, chat: { ...s.chat, messages: s.chat.messages.slice(-50) } })),
-      })), events: recentPerProject(this.store.data.events, 100), live: this.runtime.view() };
+        talk: { messages: p.talk.messages.slice(-80) }, jobs: p.jobs.slice(-30), canRun: fs.existsSync(p.root) && !!startScript(p.root),
+      })), events: recentPerProject(this.store.data.events, 100), live: this.runtime.view(),
+      main: { messages: this.store.data.main.messages.slice(-80) }, prompts: this.store.data.prompts, work: this.work.view() };
   }
   command(c: ControlCommand): Promise<unknown> {
     const run = this.serial.then(() => this.apply(c)); this.serial = run.catch(() => undefined); return run;
@@ -80,10 +88,36 @@ export class ControlService {
       const commonDir = fs.realpathSync(path.resolve(root, await g.git(root, ['rev-parse', '--git-common-dir'])));
       const existing = this.store.data.projects.find(p => p.commonDir === commonDir);
       if (existing) return { projectId: existing.id };
-      const p: ControlProject = { id: uid(), root, commonDir, name: path.basename(root), pinned: false, checks: 'auto', model: 'sonnet', effort: 'medium', sprints: [], notes: [], lastVisited: 0, links: [] };
+      const p: ControlProject = { id: uid(), root, commonDir, name: path.basename(root), pinned: false, checks: 'auto', model: 'sonnet', effort: 'medium', sprints: [], notes: [], lastVisited: 0, links: [], talk: { messages: [] }, jobs: [] };
       this.store.data.projects.push(p); this.store.event(p, 'Project registered'); return { projectId: p.id };
     }
+    if (c.type === 'main.send') { await this.work.mainSend(textField(v.text, 'Message')); return { accepted: true }; }
+    if (c.type === 'main.stop') { this.work.stop('main'); return; }
+    if (c.type === 'prompt.save') {
+      const text = textField(v.text, 'Prompt', 500), projectId = v.projectId ? this.store.project(v.projectId).id : undefined;
+      const old = this.store.data.prompts.find(x => x.id === v.id); if (v.id && !old) throw new Error('Unknown prompt.');
+      if (old) Object.assign(old, { text, projectId }); else this.store.data.prompts.push({ id: uid(), text, projectId });
+      this.store.save(); return;
+    }
+    if (c.type === 'prompt.delete') { this.store.data.prompts = this.store.data.prompts.filter(x => x.id !== v.id); this.store.save(); return; }
+    if (c.type === 'work.answer') { this.work.answer(textField(v.key, 'Key', 200), { id: textField(v.id, 'Question ID', 200), choice: v.choice === 'allow' ? 'allow' : 'deny', message: typeof v.message === 'string' ? v.message.slice(0, 4000) : undefined }); return; }
     const p = this.store.project(c.projectId);
+    if (c.type === 'talk.send') { if (!fs.existsSync(p.root)) throw new Error('Project folder not found.'); await this.work.send(p, textField(v.text, 'Message'), v.big === true); return { accepted: true }; }
+    if (c.type === 'talk.stop') { this.work.stop(`${p.id}:talk`); return; }
+    if (c.type === 'project.permission') { if (!['ask', 'auto', 'read'].includes(v.mode)) throw new Error('Unknown permission.'); p.permission = v.mode; this.store.event(p, `Permission: ${v.mode}`); return; }
+    if (c.type.startsWith('job.')) {
+      const job = p.jobs.find(j => j.id === v.jobId); if (!job) throw new Error('Unknown change.');
+      if (c.type === 'job.approve') { await this.work.apply(p, job); return; }
+      if (c.type === 'job.undo') { await this.work.undo(p, job); return; }
+      if (c.type === 'job.restore') { this.work.restore(p, job); this.store.save(); return; }
+      if (c.type === 'job.diff') return { text: await this.work.diff(p, job) };
+    }
+    if (c.type === 'app.start') { this.work.startApp(p); return; }
+    if (c.type === 'app.stop') { this.work.stopApp(p.id); return; }
+    if (c.type === 'project.remove') {
+      if (this.work.live.has(`${p.id}:talk`)) throw new Error('Wait for Claude to finish first.');
+      this.work.stopApp(p.id); this.store.data.projects = this.store.data.projects.filter(x => x.id !== p.id); this.store.save(); return;
+    }
     if (c.type === 'project.visit') { p.lastVisited = Math.min(Number(v.sequence) || 0, this.store.data.sequence); this.store.save(); return; }
     if (c.type === 'project.pin') { p.pinned = !p.pinned; this.store.save(); return; }
     if (c.type === 'project.settings') {
@@ -200,5 +234,5 @@ export class ControlService {
     if (c.type === 'sprint.merge') return this.runtime.merge(p, s, textField(v.head, 'Source head', 64), textField(v.target, 'Target head', 64));
     throw new Error('Unknown command.');
   }
-  async close() { await this.runtime.close(); }
+  async close() { this.work.close(); await this.runtime.close(); }
 }

@@ -1,161 +1,271 @@
-/* Local control center. Entity scope is captured with every action; navigation never owns execution. */
+/* JustCode simple center: one chat per project, a main chat, changes with approve/undo, run app, saved prompts.
+   The service owns all work; this page only renders the snapshot and sends commands. */
 (() => {
   'use strict';
-  const $ = s => document.querySelector(s), esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const fmt = n => new Date(n).toLocaleString(), money = n => '$' + Number(n || 0).toFixed(2);
-  let state, online = false, stream, toastTimer, filter = '', mode = 'all', pendingG = false;
-  let view = { project: '', sprint: '', tab: 'overview', page: 'projects' };
-  const remembered = JSON.parse(sessionStorage.getItem('jc.views') || '{}'), drafts = {}, visited = {}, diffCache = {};
-  const project = () => state?.projects.find(p => p.id === view.project), sprint = () => project()?.sprints.find(s => s.id === view.sprint);
-  const badge = status => `<span class="pill ${esc(status)}">${esc(status)}</span>`;
-  const btn = (label, action, attrs = '', cls = '') => `<button type="button" class="${cls}" data-action="${action}" ${attrs}>${label}</button>`;
-  const need = s => ['blocked','paused','ready'].includes(s.state);
-  function toast(text) { $('#toast').textContent = text; $('#toast').classList.add('visible'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').classList.remove('visible'), 7000); }
+  const $ = s => document.querySelector(s);
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  let state, online = false, toastTimer;
+  const drafts = {}, picks = {}, diffs = {};
+  let route = { v: '', p: '', job: '' };
+  const phone = () => matchMedia('(max-width: 760px)').matches;
+
+  /* ---------- data helpers ---------- */
+  const P = id => state.projects.find(p => p.id === id);
+  const liveOf = key => state.work.live.find(x => x.id === key);
+  const block = (text, kind) => { const m = new RegExp('```justcode-' + kind + '\\s*([\\s\\S]*?)```').exec(text || ''); try { const v = JSON.parse(m?.[1] ?? 'null'); return Array.isArray(v) && v.length ? v : null; } catch { return null; } };
+  const lastMsg = t => t.messages[t.messages.length - 1];
+  const pendingBlock = t => { const m = lastMsg(t); return m?.role === 'assistant' ? (block(m.text, 'ask') ? 'ask' : block(m.text, 'plan') ? 'plan' : '') : ''; };
+  const ready = p => p.jobs.filter(j => j.state === 'ready');
+  const passed = j => !j.checks || j.checks.every(c => c.ok);
+  function status(p) {
+    const live = liveOf(p.id + ':talk'), app = state.work.apps[p.id];
+    if (live?.asks.length) return ['need', 'Claude needs your OK'];
+    if (live) return ['busy', 'Claude is working…'];
+    if (!p.available) return ['bad', 'Folder not found'];
+    const r = ready(p).length, pend = pendingBlock(p.talk), last = lastMsg(p.talk);
+    if (pend) return ['need', pend === 'ask' ? 'Question for you' : 'Plan ready: press Start'];
+    if (r) return ['need', `${r} change${r > 1 ? 's' : ''} to approve`];
+    if (last?.role === 'error') return ['bad', 'Something went wrong'];
+    if (app?.state === 'failed') return ['bad', 'App did not start'];
+    if (app?.state === 'running') return ['run', 'App running'];
+    return ['', 'Idle'];
+  }
+  function waiting() {
+    const out = [];
+    for (const x of state.work.live) for (const a of x.asks) { const pid = x.id.split(':')[0]; out.push({ kind: 'ask', p: P(pid), key: x.id, a }); }
+    for (const p of state.projects) {
+      const pend = pendingBlock(p.talk); if (pend && !liveOf(p.id + ':talk')) out.push({ kind: pend === 'ask' ? 'question' : 'plan', p });
+      for (const j of ready(p)) out.push({ kind: 'job', p, j });
+      if (lastMsg(p.talk)?.role === 'error' && !liveOf(p.id + ':talk')) out.push({ kind: 'error', p, text: lastMsg(p.talk).text });
+    }
+    return out;
+  }
+
+  /* ---------- transport ---------- */
+  function toast(t) { $('#toast').textContent = t; $('#toast').classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').classList.remove('on'), 4000); }
   async function api(url, data) {
-    const r = await fetch(url, data === undefined ? {} : {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)});
-    const v = await r.json(); if (!r.ok) throw new Error(v.error || 'Request failed'); return v;
+    const r = await fetch(url, data === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
+    const v = await r.json().catch(() => ({}));
+    if (r.status === 401) { signedOut(v.error); throw new Error(v.error || 'Signed out.'); }
+    if (!r.ok) throw new Error(v.error || 'Request failed'); return v;
   }
-  async function command(type, payload = {}, p = project(), s = sprint()) {
-    return api('/api/command', {commandId:crypto.randomUUID(),type,projectId:p?.id,sprintId:s?.id,revision:s?.revision,payload});
+  let stream;
+  function signedOut(why) { stream?.close(); state = null; $('#rail').innerHTML = ''; $('#top').innerHTML = '<div class="logo"><span class="mk">{}</span>JustCode</div>'; $('#main').innerHTML = `<div class="empty"><h1>Sign in again</h1><p class="muted">${esc(why || 'Your sign-in ended, for example because JustCode restarted.')}</p><p>Run <code>just-code-ai open</code> in a terminal for a fresh link.</p></div>`; }
+  const command = (type, payload = {}, projectId) => api('/api/command', { commandId: crypto.randomUUID(), type, projectId, payload });
+
+  /* ---------- routing ---------- */
+  function go(v, p = '', job = '') { route = { v, p, job }; const h = new URLSearchParams(Object.entries(route).filter(([, x]) => x)).toString(); if (location.hash.slice(1) !== h) history.pushState(null, '', '#' + h); render(true); }
+  function parseHash() { const h = new URLSearchParams(location.hash.slice(1)); route = { v: h.get('v') || '', p: h.get('p') || '', job: h.get('job') || '' }; }
+
+  /* ---------- pieces ---------- */
+  const btn = (label, act, data = '', cls = '') => `<button type="button" class="btn ${cls}" data-act="${act}" ${data}>${label}</button>`;
+  const chip = (k, t) => `<span class="chip ${k}">${esc(t)}</span>`;
+  const format = text => esc(String(text).replace(/```justcode-(ask|plan)[\s\S]*?```/g, '').replace(/\n{3,}/g, '\n\n').trim())
+    .replace(/```[\w-]*\n?([\s\S]*?)```/g, '<pre>$1</pre>').replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+  const filesTag = j => { const f = j.files || [], a = f.reduce((n, x) => n + x.add, 0), d = f.reduce((n, x) => n + x.del, 0); return `<span class="tag">${f.length} file${f.length === 1 ? '' : 's'} · +${a} −${d}</span>`; };
+  function jobLine(p, j) {
+    const st = j.state === 'applied' ? chip('ok', 'Added to your code') : j.state === 'undone' ? chip('', 'Undone') : !passed(j) ? chip('bad', 'Tests failed') : chip('flag', 'Waiting for your OK');
+    const tests = j.checks ? (passed(j) ? chip('ok', `Tests pass (${j.checks.length})`) : '') : '';
+    const acts = j.state === 'ready' ? btn('Approve', 'approve', `data-p="${p.id}" data-job="${j.id}"`, 'p') + btn('Undo', 'undo', `data-p="${p.id}" data-job="${j.id}"`, 'g')
+      : j.state === 'applied' ? `<button type="button" class="lnk" data-act="undo" data-p="${p.id}" data-job="${j.id}">Undo</button>`
+      : !j.reverted ? `<button type="button" class="lnk" data-act="restore" data-p="${p.id}" data-job="${j.id}">Bring it back</button>` : '';
+    return `<div class="line">${st}${tests}${filesTag(j)}<button type="button" class="lnk" data-act="go" data-v="changes" data-p="${p.id}" data-job="${j.id}">See change</button>${acts}</div>${j.note ? `<div class="meta">${esc(j.note)}</div>` : ''}`;
   }
-  function remember() { if (view.project) remembered[view.project] = {...view,scroll:$('#main').scrollTop,drawerScroll:$('#drawer').scrollTop}; sessionStorage.setItem('jc.views',JSON.stringify(remembered)); }
-  function navigate(p, s, tab) {
-    const closed = s === '' ? view.sprint : '';
-    remember(); view = p ? {...(remembered[p] || {project:p,sprint:'',tab:'overview',page:'projects'}),project:p} : {project:'',sprint:'',tab:'overview',page:'projects'};
-    if (s !== undefined) view.sprint = s; if (tab) view.tab = tab;
-    location.hash = new URLSearchParams({project:view.project,sprint:view.sprint,tab:view.tab,page:view.page}).toString(); render();
-    $('#drawer').scrollTop = remembered[p]?.drawerScroll || 0;
-    if (closed) document.querySelector(`[data-action="sprint"][data-id="${closed}"]`)?.focus();
-    const pr = project(); if (pr && visited[p] === undefined) { visited[p] = pr.lastVisited; void command('project.visit',{sequence:state.sequence},pr,undefined).catch(e=>toast(e.message)); }
+  function askCard(m, qs, scope) {
+    const pick = picks[m.id] ??= qs.map(() => 0);
+    return qs.map((q, i) => `<div class="qcard"><b>${i + 1}. ${esc(q.q)}</b>${(q.options || []).map((o, j) => `<button type="button" class="qopt ${pick[i] === j ? 'on' : ''}" role="radio" aria-checked="${pick[i] === j}" data-act="pick" data-m="${m.id}" data-i="${i}" data-j="${j}"><i></i><span>${esc(o)}</span></button>`).join('')}</div>`).join('')
+      + `<div class="line">${btn('Send answers', 'answers', `data-m="${m.id}" data-scope="${scope}"`, 'p')}${btn('Use your suggestions', 'say', `data-scope="${scope}" data-text="Use your suggested answers."`)}</div>`;
   }
-  function parseHash() { const h = new URLSearchParams(location.hash.slice(1)); if (h.has('project')) view = {project:h.get('project')||'',sprint:h.get('sprint')||'',tab:h.get('tab')||'overview',page:h.get('page')||'projects'}; }
-  function preserve() {
-    const a = document.activeElement;
-    for (const e of document.querySelectorAll('#main input[id], #main select[id], #drawer textarea[id], #drawer input[id]')) drafts[e.id] = e.value;
-    return a?.id ? {id:a.id,start:a.selectionStart,end:a.selectionEnd} : null;
+  function bubbles(talk, p) {
+    const scope = p ? p.id : 'main', last = lastMsg(talk);
+    return talk.messages.map(m => {
+      const asks = m === last && m.role === 'assistant' ? block(m.text, 'ask') : null, plan = m === last && m.role === 'assistant' && !asks ? block(m.text, 'plan') : null;
+      const job = p && m.jobId ? p.jobs.find(j => j.id === m.jobId) : null;
+      return `<div class="bub ${m.role}">${format(m.text) || (asks ? 'A few quick questions first:' : plan ? 'Here is my plan:' : '')}${asks ? askCard(m, asks, scope) : ''}${plan ? `<ol class="steps">${plan.map(s => `<li>${esc(typeof s === 'string' ? s : s.title || JSON.stringify(s))}</li>`).join('')}</ol><div class="line">${btn('Start', 'start', `data-scope="${scope}"`, 'p')}<span class="meta">Works in a safe copy until you approve it.</span></div>` : ''}${job ? jobLine(p, job) : ''}</div>`;
+    }).join('');
   }
-  function restore(focus) {
-    for (const [id,value] of Object.entries(drafts)) { const e=document.getElementById(id); if(e && e.matches('input,textarea,select')) e.value=value; }
-    const e=focus && document.getElementById(focus.id); if(e){e.focus({preventScroll:true});try{e.setSelectionRange(focus.start,focus.end);}catch{}}
+  function liveBubble(key) {
+    const x = liveOf(key); if (!x) return '';
+    const asks = x.asks.map(a => `<div class="qcard"><b>${a.kind === 'question' ? 'Claude asks' : 'Claude wants to run something'}</b><span class="mono">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="line">${btn('Allow once', 'allow', `data-key="${x.id}" data-id="${a.id}" data-choice="allow"`, 'p')}${key !== 'main' && a.kind !== 'question' ? btn('Always allow in this chat', 'allow-always', `data-key="${x.id}" data-id="${a.id}"`) : ''}${btn('Deny', 'allow', `data-key="${x.id}" data-id="${a.id}" data-choice="deny"`, 'g')}</div></div>`).join('');
+    return `<div class="bub assistant"><div class="working"><span class="spin"></span><div class="grow">Working on it…${x.steps.length ? `<div class="meta mono">${esc(x.steps.slice(-3).join('\n').slice(-400))}</div>` : ''}</div></div>${asks}<div class="line">${btn('Stop', 'stop', `data-key="${key}"`)}</div></div>`;
   }
-  function render() {
+  function composer(scope, p) {
+    const list = state.prompts.filter(x => !x.projectId || (p && x.projectId === p.id));
+    const busy = !!liveOf(p ? p.id + ':talk' : 'main');
+    return `<div class="composer"><div class="chips">${list.map(x => `<button type="button" class="pchip" data-act="say" data-scope="${scope}" data-text="${esc(x.text)}" ${busy ? 'disabled' : ''}>★ ${esc(x.text)}</button>`).join('')}<button type="button" class="pchip" data-act="go" data-v="prompts">+ Save prompt</button></div>
+      <form class="row" data-form="send" data-scope="${scope}"><textarea class="box" id="box-${scope}" rows="1" aria-label="Message" placeholder="${p ? `Ask Claude to do something in ${esc(p.name)}…` : 'Ask about any project…'}">${esc(drafts['box-' + scope] || '')}</textarea><button class="btn p" ${busy ? 'disabled' : ''}>Send</button></form></div>`;
+  }
+  const svg = d => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  const PERM = {
+    ask: { icon: svg('<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/>'), t: 'Ask me first', d: 'Claude edits files in the safe copy and asks before running other commands.' },
+    auto: { icon: svg('<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>'), t: 'Allow everything', d: 'No questions. Claude may run any command in the safe copy. Git and files outside the project stay blocked.' },
+    read: { icon: svg('<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'), t: 'Read only', d: 'Claude only reads and answers. Nothing is changed.' },
+  };
+  let menu = '';
+  function permButton(p) {
+    const cur = p.permission || 'ask', m = PERM[cur];
+    return `<span class="popwrap"><button type="button" class="btn g icon ${cur !== 'ask' ? 'hot' : ''}" data-act="perm-menu" data-p="${p.id}" aria-haspopup="menu" aria-expanded="${menu === p.id}" aria-label="Permissions: ${m.t}" title="Permissions: ${m.t}">${m.icon}</button>${menu === p.id ? `<div class="popover" role="menu" aria-label="Permissions for this chat"><b class="sm">What may Claude do here?</b>${Object.entries(PERM).map(([k, x]) => `<button type="button" class="popt ${k === cur ? 'on' : ''}" role="menuitemradio" aria-checked="${k === cur}" data-act="perm" data-p="${p.id}" data-mode="${k}">${x.icon}<span class="grow"><b>${x.t}</b><span class="sm muted">${x.d}</span></span></button>`).join('')}</div>` : ''}</span>`;
+  }
+  const backBtn = (v = 'list', p = '') => `<button type="button" class="btn g back" data-act="go" data-v="${v}" data-p="${p}" aria-label="Back">‹</button>`;
+
+  /* ---------- views ---------- */
+  function viewChat(p) {
+    const app = state.work.apps[p.id], r = ready(p).length;
+    return `<div class="phead">${backBtn()}<div class="col grow"><h2>${esc(p.name)}</h2><span class="sm muted mono hide-m">${esc(p.root)}</span></div>
+      ${btn(`▶<span class="hide-m">${app?.state === 'running' ? ' App running' : ' Run app'}</span>`, 'go', `data-v="run" data-p="${p.id}" aria-label="${app?.state === 'running' ? 'App running' : 'Run app'}"`)}
+      ${p.jobs.length ? btn(`Changes${r ? ` <span class="cnt">${r}</span>` : ''}`, 'go', `data-v="changes" data-p="${p.id}"`) : ''}
+      ${permButton(p)}<button type="button" class="btn g" data-act="settings" data-p="${p.id}" aria-label="Project settings">⋯</button></div>
+      <div class="msgs" id="msgs">${p.talk.messages.length ? bubbles(p.talk, p) : `<div class="empty"><h2>What should Claude do in ${esc(p.name)}?</h2><p class="muted">Small requests are done right away and can be undone. Big ones get a few questions and a plan first.</p></div>`}${liveBubble(p.id + ':talk')}</div>${composer(p.id, p)}`;
+  }
+  function viewMain() {
+    const t = state.main;
+    return `<div class="phead">${backBtn()}<div class="col grow"><h2>Main chat</h2><span class="sm muted">Sees all your projects. Only reads, never changes anything.</span></div></div>
+      <div class="msgs" id="msgs">${t.messages.length ? bubbles(t, null) : `<div class="empty"><h2>Ask about all your projects</h2><p class="muted">For example: “What's left across my projects?”</p></div>`}${liveBubble('main')}</div>${composer('main', null)}`;
+  }
+  function viewRun(p) {
+    const a = state.work.apps[p.id], st = a?.state;
+    let body;
+    if (!p.canRun && !a) body = `<div class="card empty"><h2>No start command found</h2><p class="muted">JustCode looks for a dev, start or serve script in package.json.</p>${btn('Ask Claude to add one', 'say', `data-scope="${p.id}" data-text="Add a dev script to package.json that starts this app locally."`, 'p')}</div>`;
+    else if (!a || st === 'stopped') body = `<div class="card empty"><h2>The app is not running</h2><p class="muted">${a ? `Last time: ${esc(a.cmd)}` : 'JustCode runs the project\'s own dev script.'}</p>${btn('Run app', 'app-start', `data-p="${p.id}"`, 'p')}</div>`;
+    else if (st === 'starting') body = `<div class="card"><div class="working"><span class="spin"></span><div class="grow"><b>Starting…</b><div class="sm muted mono">${esc(a.cmd)}</div></div>${btn('Cancel', 'app-stop', `data-p="${p.id}"`)}</div></div>`;
+    else if (st === 'running') body = `<div class="card"><div class="row between wrapf"><div class="row"><span class="dot run"></span><b>Running</b><span class="sm muted mono">${esc(a.cmd)}</span></div><div class="row">${btn('Restart', 'app-restart', `data-p="${p.id}"`)}${btn('Stop', 'app-stop', `data-p="${p.id}"`)}</div></div>
+      ${a.urls.map(u => `<div class="linkrow"><div class="col grow"><span class="sm muted">${esc(u.label)}</span><span class="u">${esc(u.url)}</span></div>${btn('Copy', 'copy', `data-text="${esc(u.url)}"`)}<a class="btn p" href="${esc(u.url)}" target="_blank" rel="noopener noreferrer">Open</a></div>`).join('')}</div>`;
+    else body = `<div class="banner bad"><div class="grow"><b>The app didn't start</b><span class="sm">Read the last lines below, or let Claude fix it.</span></div>${btn('Ask Claude to fix', 'say', `data-scope="${p.id}" data-goto="1" data-text="${esc('The app did not start. Fix it. Last output:\n' + a.lines.slice(-12).join('\n'))}"`, 'p')}${btn('Try again', 'app-start', `data-p="${p.id}"`)}</div>`;
+    return `<div class="phead">${backBtn('chat', p.id)}<div class="col grow"><h2>Run app</h2><span class="sm muted">${esc(p.name)} · starts in ${esc(p.root)}</span></div>${btn('Back to chat', 'go', `data-v="chat" data-p="${p.id}"`, 'g hide-m')}</div>
+      <div class="page"><div class="wrap">${body}${a?.lines.length ? `<div class="card"><h3>Last lines</h3><div class="term">${esc(a.lines.join('\n'))}</div></div>` : ''}</div></div>`;
+  }
+  function viewChanges(p, jobId) {
+    const j = p.jobs.find(x => x.id === jobId);
+    const head = `<div class="phead">${backBtn('chat', p.id)}<div class="col grow"><h2>${j ? esc(j.request.split('\n')[0].slice(0, 90)) : 'Changes'}</h2><span class="sm muted">${esc(p.name)}</span></div>${btn('Back to chat', 'go', `data-v="chat" data-p="${p.id}"`, 'g hide-m')}</div>`;
+    if (!j) {
+      const list = [...p.jobs].reverse();
+      return `${head}<div class="page"><div class="wrap">${list.map(x => `<div class="card"><div class="row between wrapf"><b>${esc(x.request.split('\n')[0].slice(0, 100))}</b><span class="sm muted">${new Date(x.created).toLocaleString()}</span></div>${jobLine(p, x)}</div>`).join('') || '<div class="card empty"><h2>No changes yet</h2></div>'}</div></div>`;
+    }
+    if (diffs[j.id] === undefined) { diffs[j.id] = null; command('job.diff', { jobId: j.id }, p.id).then(r => { diffs[j.id] = r.text; render(); }, e => { diffs[j.id] = ''; toast(e.message); }); }
+    const top = j.state === 'applied' ? `<div class="banner ok"><div class="grow"><b>Added to your code</b><span class="sm">On ${esc(j.target)}.</span></div>${btn('Undo', 'undo', `data-p="${p.id}" data-job="${j.id}"`)}</div>`
+      : j.state === 'undone' ? `<div class="banner flag"><div class="grow"><b>Undone. Your code is as it was.</b><span class="sm">The work is kept 7 days.</span></div>${!j.reverted ? btn('Bring it back', 'restore', `data-p="${p.id}" data-job="${j.id}"`) : ''}</div>`
+      : `<div class="row wrapf">${btn('Approve', 'approve', `data-p="${p.id}" data-job="${j.id}"`, 'p')}${btn('Undo', 'undo', `data-p="${p.id}" data-job="${j.id}"`)}${btn('Ask for a change', 'go', `data-v="chat" data-p="${p.id}"`, 'g')}</div>${!passed(j) ? '<div class="banner bad"><b>Tests failed on this change.</b><span class="sm">Approve only if you are sure, or ask Claude to fix it.</span></div>' : ''}`;
+    const diff = diffs[j.id] == null ? '<p class="muted">Loading…</p>' : `<div class="diff">${diffs[j.id].split('\n').map(l => `<div class="${/^\+\+\+|^---|^diff |^@@/.test(l) ? 'h' : l[0] === '+' ? 'a' : l[0] === '-' ? 'd' : ''}">${esc(l) || ' '}</div>`).join('')}</div>`;
+    return `${head}<div class="page"><div class="wrap">${top}
+      ${j.summary ? `<div class="card"><h3>What changed</h3><div>${format(j.summary)}</div><div class="row wrapf">${j.checks ? j.checks.map(c => chip(c.ok ? 'ok' : 'bad', `${c.name || c.cmd}: ${c.ok ? 'pass' : 'fail'}`)).join('') : chip('', 'No tests configured')}</div></div>` : ''}
+      <div class="card"><h3>Files · ${(j.files || []).length}</h3>${(j.files || []).map(f => `<div class="row between"><span class="mono">${esc(f.file)}</span><span class="mono"><span class="a">+${f.add}</span> −${f.del}</span></div>`).join('')}${diff}</div>
+      ${j.checks?.some(c => !c.ok) ? `<div class="card"><h3>Test output</h3><div class="term">${esc(j.checks.filter(c => !c.ok).map(c => c.cmd + '\n' + c.tail).join('\n\n'))}</div></div>` : ''}</div></div>`;
+  }
+  function viewWaiting() {
+    const items = waiting();
+    const card = it => {
+      const p = it.p, pid = p?.id || '';
+      const open = `<button type="button" class="lnk" data-act="go" data-v="chat" data-p="${pid}">Open chat</button>`;
+      if (it.kind === 'ask') return `<div class="card"><div class="row between">${chip('flag', 'Needs your OK')}<b>${esc(p ? p.name : 'Main chat')}</b></div><span class="mono">${esc(it.a.detail || (it.a.questions || []).map(q => q.question).join('\n'))}</span><div class="row wrapf">${btn('Allow once', 'allow', `data-key="${it.key}" data-id="${it.a.id}" data-choice="allow"`, 'p')}${btn('Deny', 'allow', `data-key="${it.key}" data-id="${it.a.id}" data-choice="deny"`)}</div></div>`;
+      if (it.kind === 'job') return `<div class="card"><div class="row between wrapf"><div class="row">${chip(passed(it.j) ? 'ok' : 'bad', passed(it.j) ? 'Ready to approve' : 'Tests failed')}<b>${esc(p.name)}</b></div>${open}</div><b>${esc(it.j.request.split('\n')[0].slice(0, 120))}</b><div class="row wrapf">${btn('Approve', 'approve', `data-p="${pid}" data-job="${it.j.id}"`, 'p')}${btn('See changes', 'go', `data-v="changes" data-p="${pid}" data-job="${it.j.id}"`)}${btn('Undo', 'undo', `data-p="${pid}" data-job="${it.j.id}"`, 'g')}</div></div>`;
+      if (it.kind === 'error') return `<div class="card"><div class="row between wrapf"><div class="row">${chip('bad', 'Stuck')}<b>${esc(p.name)}</b></div></div><span class="sm">${esc(it.text.slice(0, 300))}</span><div class="row wrapf">${btn('Try again', 'say', `data-scope="${pid}" data-text="Try again."`, 'p')}${btn('Open chat', 'go', `data-v="chat" data-p="${pid}"`)}</div></div>`;
+      return `<div class="card"><div class="row between wrapf"><div class="row">${chip('flag', it.kind === 'plan' ? 'Plan ready' : 'Question')}<b>${esc(p.name)}</b></div></div><span class="sm">${it.kind === 'plan' ? 'Claude made a plan and waits for Start.' : 'Claude has a few quick questions before it starts.'}</span><div class="row wrapf">${btn(it.kind === 'plan' ? 'Review plan' : 'Answer', 'go', `data-v="chat" data-p="${pid}"`, 'p')}${it.kind === 'plan' ? btn('Start', 'start', `data-scope="${pid}"`) : ''}</div></div>`;
+    };
+    return `<div class="phead">${backBtn()}<div class="col grow"><h2>Waiting on you</h2><span class="sm muted">${items.length} item${items.length === 1 ? '' : 's'} from all projects</span></div></div>
+      <div class="page"><div class="wrap">${items.map(card).join('') || '<div class="card empty"><h2>All clear</h2><p class="muted">Nothing is waiting on you.</p></div>'}</div></div>`;
+  }
+  function viewPrompts() {
+    const scopeSel = (id, cur) => `<select class="inp" id="${id}" aria-label="Where it shows"><option value="">All projects</option>${state.projects.map(p => `<option value="${p.id}" ${cur === p.id ? 'selected' : ''}>Only ${esc(p.name)}</option>`).join('')}</select>`;
+    return `<div class="phead">${backBtn()}<div class="col grow"><h2>Saved prompts</h2><span class="sm muted">They show as one-click buttons above the chat box.</span></div></div>
+      <div class="page"><div class="wrap"><div class="card">${state.prompts.map(x => `<div class="row wrapf"><b class="grow">★ ${esc(x.text)}</b><span class="sm muted">${x.projectId ? 'Only ' + esc(P(x.projectId)?.name || '?') : 'All projects'}</span>${btn('Edit', 'prompt-edit', `data-id="${x.id}"`, 'g')}${btn('Delete', 'prompt-del', `data-id="${x.id}"`, 'g')}</div>`).join('') || '<p class="muted">No saved prompts yet.</p>'}</div>
+      <form class="card" data-form="prompt"><h3>${drafts.editPrompt ? 'Edit prompt' : 'New prompt'}</h3><input class="inp" id="prompt-text" required maxlength="500" placeholder="For example: Check the app works on a phone screen" value="${esc(drafts['prompt-text'] || '')}"><div class="row wrapf">${scopeSel('prompt-scope', drafts['prompt-scope'] || '')}<button class="btn p">Save</button>${drafts.editPrompt ? btn('Cancel', 'prompt-cancel', '', 'g') : ''}</div></form></div></div>`;
+  }
+
+  /* ---------- render ---------- */
+  function render(jump) {
     if (!state) return;
-    const focus=preserve(), scroll=$('#drawer').scrollTop, p=project(), s=sprint();
-    const waiting=state.projects.reduce((n,p)=>n+p.sprints.filter(need).length,0)+state.live.reduce((n,x)=>n+x.asks.length,0);
-    $('#sidebar').innerHTML=`<div class="brand"><span>◆</span> JustCode</div><nav>${btn('All projects','home','','nav '+(!p&&view.page==='projects'?'selected':''))}${btn(`Needs you <span class="pill">${waiting}</span>`,'inbox','','nav '+(view.page==='inbox'?'selected':''))}<div class="nav-label">Your workspace</div>${[...state.projects].sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.lastVisited-a.lastVisited).map(x=>btn(`<span class="name">${x.pinned?'★ ':''}${esc(x.name)}</span><span class="pill">${x.sprints.filter(y=>y.state==='running').length || x.sprints.filter(need).length || ''}</span>`,'project',`data-id="${x.id}" aria-current="${x.id===view.project?'page':'false'}"`,'nav '+(x.id===view.project?'selected':''))).join('')}${btn('+ Add project','add-project','','nav')}</nav><div class="service"><span class="dot ${online?'':'off'}"></span>${online?'Local service connected':'Reconnecting…'}<p>Work continues when you close this tab.</p></div>`;
-    if (view.page==='inbox') renderInbox(); else if (p) renderProject(p); else renderPortfolio();
-    $('#drawer').hidden=!s;
-    if(s){renderDrawer(p,s);$('#drawer').scrollTop=scroll;}
-    restore(focus);
-    const waitingAsk=state.live.some(x=>x.asks.length);
-    document.title=(waitingAsk?'● ':'')+[s?.name,p?.name,view.page==='inbox'?'Needs you':'','JustCode'].filter(Boolean).join(' · ');
+    if (!route.v) route.v = phone() ? 'list' : state.projects.length ? 'chat' : 'main';
+    if ((route.v === 'chat' || route.v === 'run' || route.v === 'changes') && !P(route.p)) { route.p = state.projects[0]?.id || ''; if (!route.p) route.v = 'main'; }
+    const a = document.activeElement, focus = a?.id ? { id: a.id, s: a.selectionStart, e: a.selectionEnd } : null;
+    const box = $('#msgs'), atBottom = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 60, oldTop = box?.scrollTop;
+    const w = waiting().length;
+    $('#top').innerHTML = `<div class="logo"><span class="mk">{}</span>JustCode</div><span class="grow"></span>
+      <button type="button" class="btn" data-act="go" data-v="waiting">📥 <span class="wlabel">Waiting on you</span>${w ? ` <span class="cnt">${w}</span>` : ''}</button>
+      <span class="dot ${online ? 'run' : 'bad'}" title="${online ? 'Connected to JustCode' : 'Reconnecting…'}"></span>`;
+    const sel = route.v === 'main' ? 'main' : ['chat', 'run', 'changes'].includes(route.v) ? route.p : '';
+    $('#rail').innerHTML = `<button type="button" class="pitem ${sel === 'main' ? 'on' : ''}" data-act="go" data-v="main" aria-current="${sel === 'main'}">💬<span class="grow"><span class="nm">Main chat</span><span class="st">Sees all projects</span></span></button>
+      <div class="navg">Projects</div>${state.projects.map(p => { const [k, t] = status(p); return `<button type="button" class="pitem ${sel === p.id ? 'on' : ''}" data-act="go" data-v="chat" data-p="${p.id}" aria-current="${sel === p.id}"><span class="dot ${k}"></span><span class="grow"><span class="nm">${esc(p.name)}</span><span class="st">${esc(t)}</span></span></button>`; }).join('')}
+      <button type="button" class="pitem" data-act="add-project">＋<span class="nm">Add project</span></button>
+      <div class="navg">More</div><button type="button" class="pitem" data-act="go" data-v="prompts">★<span class="nm">Saved prompts</span></button>`;
+    const p = P(route.p);
+    $('#main').innerHTML = route.v === 'main' ? viewMain() : route.v === 'run' && p ? viewRun(p) : route.v === 'changes' && p ? viewChanges(p, route.job) : route.v === 'waiting' ? viewWaiting() : route.v === 'prompts' ? viewPrompts() : p && route.v === 'chat' ? viewChat(p) : '';
+    document.body.classList.toggle('in-view', route.v !== 'list');
+    const nb = $('#msgs'); if (nb) nb.scrollTop = jump || atBottom ? nb.scrollHeight : oldTop;
+    const f = focus && document.getElementById(focus.id); if (f) { f.focus({ preventScroll: true }); try { f.setSelectionRange(focus.s, focus.e); } catch { /* not a text field */ } }
+    document.title = `${w ? `(${w}) ` : ''}${p && ['chat', 'run', 'changes'].includes(route.v) ? p.name + ' · ' : ''}JustCode`;
   }
-  function renderPortfolio() {
-    const all=state.projects.flatMap(p=>p.sprints), running=all.filter(s=>s.state==='running').length, waiting=all.filter(need).length;
-    const selected=state.projects.filter(p=>p.name.toLowerCase().includes(filter.toLowerCase())&&(mode==='all'||p.sprints.some(s=>mode==='needs'?need(s):s.state==='running'||s.state==='queued')));
-    $('#main').innerHTML=`<header class="page-head"><div><div class="eyebrow">Your development workspace</div><h1>Every project, in view.</h1><p class="muted">Give work a direction. Return when a decision needs you.</p></div>${btn('+ Add project','add-project','','primary')}</header><div class="metrics"><div class="metric"><strong>${state.projects.length}</strong><small>Projects</small></div><div class="metric"><strong>${running}</strong><small>Sprints running</small></div><div class="metric"><strong>${waiting}</strong><small>Need your attention</small></div></div><div class="toolbar"><input id="project-search" aria-label="Search projects" placeholder="Search your projects…" value="${esc(filter)}"><select id="project-filter" aria-label="Filter projects"><option value="all">All projects</option><option value="active">Active work</option><option value="needs">Needs you</option></select></div><div class="grid">${selected.map(p=>{const active=p.sprints.find(s=>s.state==='running')||p.sprints.find(need)||p.sprints[p.sprints.length-1]; const events=state.events.filter(e=>e.projectId===p.id);return `<article class="card"><div class="row between">${btn(esc(p.name),'project',`data-id="${p.id}"`,'card-title')}${btn(p.pinned?'★':'☆','pin',`data-project="${p.id}"`,'quiet')}</div><p class="mono">${esc(p.root)}</p>${!p.available?'<p class="warning">Folder unavailable</p>':active?`<p>${esc(active.goal.slice(0,160))}</p>${badge(active.state)}<p>${esc(active.phase||active.name)}</p>`:'<p>No sprints yet. Start with an outcome.</p>'}<footer>${esc(events[events.length-1]?.text||'Project ready')}</footer></article>`;}).join('')}</div>${!selected.length?`<div class="empty"><h2>${state.projects.length?'No matching projects':'Your projects belong here'}</h2><p>Register an existing Git repository, then plan a sprint with Claude.</p>${btn('+ Add project','add-project','','primary')}</div>`:''}`;
-    $('#project-filter').value=mode;
+
+  /* ---------- actions ---------- */
+  const say = (scope, text, big = false) => scope === 'main' ? command('main.send', { text }) : command('talk.send', { text, big }, scope);
+  async function send(scope, text, big) { await say(scope, text, big); drafts['box-' + scope] = ''; if (scope !== 'main' && (route.v !== 'chat' || route.p !== scope)) go('chat', scope); }
+  function dialog(title, fields, submit, label = 'Save', extra = '') {
+    const d = $('#dialog'); d.innerHTML = `<form><h2>${esc(title)}</h2>${fields}<p class="sm" id="form-error" hidden></p><div class="row between">${extra}<span class="grow"></span><button type="button" class="btn g" data-act="close-dialog">Cancel</button><button class="btn p">${esc(label)}</button></div></form>`;
+    if (!d.open) d.showModal();
+    d.querySelector('form').onsubmit = async e => { e.preventDefault(); const b = d.querySelector('button.p'); b.disabled = true; try { await submit(new FormData(e.target)); d.close(); } catch (err) { const x = $('#form-error'); x.hidden = false; x.textContent = err.message; b.disabled = false; } };
   }
-  function renderProject(p) {
-    const since=visited[p.id]??p.lastVisited, events=state.events.filter(e=>e.projectId===p.id&&e.sequence>since).slice(-5);
-    const lanes=[['draft','Planned'],['queued','Queued'],['running','Working'],['attention','Needs you'],['merged','Complete']];
-    $('#main').innerHTML=`<header class="page-head"><div><div class="eyebrow">Project workspace</div><h1>${esc(p.name)}</h1><div class="mono muted">${esc(p.root)}</div></div><div class="row wrap">${btn('Notes','project-notes')}${btn('Settings','settings')}${btn('Import legacy','legacy')}${btn('+ Sprint','new-sprint','','primary')}</div></header>${!p.available?`<div class="error">Project folder is unavailable. ${btn('Relocate','relocate')}</div>`:''}<div class="links">${p.links.map(l=>`<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)} ↗</a>`).join('')}</div>${events.length?`<section class="brief"><div class="row between"><b>Since you last visited</b>${btn('Mark read','mark-read','','quiet')}</div>${events.map(e=>`<p>${esc(e.text)}</p>`).join('')}</section>`:''}<div class="row between"><h2>Sprints</h2><small>One isolated branch · one final merge approval</small></div><div class="board">${lanes.map(([key,title])=>{const items=p.sprints.filter(s=>key==='attention'?need(s):s.state===key);return `<section class="lane"><h3>${title} · ${items.length}</h3>${items.map(s=>{const done=s.tasks.filter(t=>t.state==='verified').length;return `<article class="card">${btn(esc(s.name),'sprint',`data-id="${s.id}"`,'card-title')}<p>${esc(s.goal.slice(0,130))}</p><progress max="${s.tasks.length||1}" value="${done}" aria-label="Verified tasks"></progress><div class="row between"><small>${done}/${s.tasks.length} verified</small>${badge(s.state)}</div><footer>${esc(s.error||s.phase||'Ready to plan')}</footer></article>`;}).join('')}${!items.length?'<small class="muted">Nothing here yet</small>':''}</section>`;}).join('')}</div>${!p.sprints.length?`<div class="empty"><h2>What should this project accomplish next?</h2><p>Create a sprint, describe the goal, and ask Claude for a plan.</p>${btn('Create your first sprint','new-sprint','','primary')}</div>`:''}`;
-  }
-  function renderInbox(){
-    const items=state.projects.flatMap(p=>p.sprints.filter(s=>need(s)||state.live.some(x=>x.id.startsWith(s.id+':')&&x.asks.length)).map(s=>({p,s})));
-    $('#main').innerHTML=`<header class="page-head"><div><div class="eyebrow">Decisions, not noise</div><h1>Needs you</h1><p class="muted">Review a result, answer a question, or unblock the next step.</p></div></header><div class="stack">${items.map(({p,s})=>`<article class="card"><div class="row between"><div><small>${esc(p.name)}</small><h3>${esc(s.name)}</h3></div>${badge(s.state)}</div><p>${esc(s.error||s.phase||'A session needs your reply')}</p>${btn('Open sprint','open-scoped',`data-project="${p.id}" data-sprint="${s.id}"`,'primary')}</article>`).join('')||'<div class="empty">Nothing needs your attention.</div>'}</div>`;
-  }
-  function notesHtml(p,s) {
-    const items=p.notes.filter(n=>!n.archived&&(!s||!n.sprintId||n.sprintId===s.id));
-    return `<div class="row between"><h3>Notes & decisions</h3>${btn('+ Note','new-note')}</div><p class="muted">Confirmed constraints and relevant pinned notes inform Claude. Suggestions require your review.</p><input id="note-search" placeholder="Search notes…" aria-label="Search notes"><div id="note-list">${items.map(n=>`<article class="card note ${n.confirmed?'':'suggestion'}" data-note-search="${esc((n.title+' '+n.body).toLowerCase())}"><div class="row between"><h3>${esc(n.title)}</h3>${badge(n.confirmed?'confirmed':'suggestion')}</div><small>${esc(n.kind)} · ${n.sprintId?'Sprint':'Project'}${n.pinned?' · Pinned':''} · revision ${n.revision}</small><p class="prose">${esc(n.body)}</p>${n.head?`<p class="mono muted">Recorded at ${esc(n.head.slice(0,10))} — recheck code facts after changes</p>`:''}<div class="row wrap">${btn('Edit / confirm','edit-note',`data-id="${n.id}"`)}${s?btn('Make a task','note-task',`data-id="${n.id}"`):''}${btn('Archive','archive-note',`data-id="${n.id}"`,'quiet')}</div></article>`).join('')||'<p class="muted">No notes yet.</p>'}</div>`;
-  }
-  function renderDrawer(p,s){
-    const tabs=['overview','tasks','chat','changes','memory','activity'];
-    $('#drawer').innerHTML=`<header class="drawer-head"><div class="row between"><div class="grow"><div class="current-scope">${esc(p.name)} / ${esc(s.name)}</div><h2>${esc(s.name)}</h2></div>${badge(s.state)}${btn('×','close-drawer','aria-label="Close sprint drawer"','drawer-close quiet')}</div><small>Target: ${esc(s.target)} · ${money(s.costUsd)} estimated / ${money(s.budgetUsd)} budget</small></header><nav class="tabbar" aria-label="Sprint sections">${tabs.map(t=>btn(t[0].toUpperCase()+t.slice(1),'tab',`data-tab="${t}" aria-current="${view.tab===t?'page':'false'}"`,view.tab===t?'selected':'')).join('')}</nav><div class="drawer-body">${s.error?`<div class="error">${esc(s.error)}</div><div class="spacer"></div>`:''}${drawerContent(p,s)}</div>`;
-  }
-  function drawerContent(p,s){
-    const run=state.live.filter(x=>x.id.startsWith(s.id+':'));
-    const asks=run.flatMap(x=>x.asks.map(a=>`<article class="card"><h3>${a.kind==='question'?'Claude has a question':'Permission needed'}</h3><p class="prose">${esc(a.questions?.map(q=>q.question+'\n'+q.options.map(o=>o.label+': '+o.description).join('\n')).join('\n\n')||a.detail)}</p><textarea id="answer-${a.id}" placeholder="Your answer or instructions" aria-label="Answer Claude"></textarea><div class="row">${btn(a.kind==='question'?'Send answer':'Allow once','answer',`data-key="${x.id}" data-id="${a.id}" data-choice="allow"`,'primary')}${btn('Deny','answer',`data-key="${x.id}" data-id="${a.id}" data-choice="deny"`)}</div></article>`)).join('');
-    if(view.tab==='chat'){
-      const live=run.find(x=>x.id.endsWith(':chat'));
-      return `${asks}<div class="row wrap">${btn('Ask Claude to plan','plan-chat')}${btn('Use proposed plan','use-plan')}${btn('Save suggested notes','suggested-notes')}${btn('Preview context','context')}</div>${s.chat.messages.map(m=>`<div class="message ${m.role}"><small>${m.role} · ${fmt(m.at)}</small>${esc(m.text)}</div>`).join('')}${live?`<div class="message"><small>Claude is working</small>${esc(live.steps.filter(x=>x.kind==='say'||x.kind==='tool').slice(-8).map(x=>x.text).join('\n'))}</div>`:''}<form id="chat-form" class="composer"><textarea id="draft-${s.id}" placeholder="Discuss this sprint. Important decisions can be saved as notes." aria-label="Message for this sprint"></textarea><div class="row between"><small>Conversation belongs to this sprint.</small><button class="primary" ${live?'disabled':''}>Send</button></div></form>`;
-    }
-    if(view.tab==='tasks'){
-      const lanes=[['todo','Planned'],['working','Working'],['verified','Verified']];
-      const card=(t,i)=>`<article class="task"><div class="row between"><b>${i+1}. ${esc(t.title)}</b>${badge(t.state)}</div>${t.dependsOn.length?`<small class="muted">runs after #${s.tasks.findIndex(x=>x.id===t.dependsOn[0])+1}</small>`:''}<p class="prose">${esc(t.acceptance)}</p>${t.startHead?`<small class="mono">${esc(t.startHead.slice(0,10))} → ${esc(t.endHead?.slice(0,10)||'in progress')}</small>`:''}${t.handoff?`<details><summary>Checkpoint handoff</summary><p class="prose">${esc(t.handoff)}</p></details>`:''}</article>`;
-      return `<div class="row wrap">${btn('+ Task','add-task')}${btn('Edit draft plan','edit-plan')}${btn('Use Claude’s plan','use-plan')}</div><div class="spacer"></div>${s.tasks.length?`<div class="board lanes-3">${lanes.map(([key,title])=>`<section class="lane"><h3>${title} · ${s.tasks.filter(t=>t.state===key).length}</h3>${s.tasks.map((t,i)=>t.state===key?card(t,i):'').join('')}</section>`).join('')}</div>`:'<p class="muted">Ask Claude for a plan or add tasks yourself.</p>'}`;
-    }
-    if(view.tab==='memory')return `${btn('Preview what Claude receives','context')}<div class="spacer"></div>${notesHtml(p,s)}`;
-    if(view.tab==='activity')return `${asks}${run.map(x=>`<h3>${esc(x.id.split(':').pop())}</h3><pre>${esc(x.steps.slice(-30).map(t=>t.text).join('\n'))}</pre>`).join('')}<ul class="timeline">${state.events.filter(e=>e.sprintId===s.id).reverse().map(e=>`<li><time>${fmt(e.at)}</time>${esc(e.text)}</li>`).join('')}</ul>`;
-    if(view.tab==='changes')return `${asks}<div class="row wrap">${btn('Load diff','diff')}${s.state==='ready'?btn('Review & merge sprint','merge','','primary'):''}</div><p class="mono">${esc(s.verifiedTarget?.slice(0,12)||s.baseHead?.slice(0,12)||'No base yet')} → ${esc(s.verifiedHead?.slice(0,12)||'Not verified')}</p><h3>Checks</h3>${s.checks.map(c=>`<div class="check ${c.ok?'pass':'fail'}">${c.ok?'✓':'×'} ${esc(c.cmd)} · ${Math.round(c.ms/1000)}s${c.tail?`<pre>${esc(c.tail)}</pre>`:''}</div>`).join('')||'<p class="muted">Checks have not run.</p>'}<h3>Review</h3><pre>${esc(s.review||'Review has not run.')}</pre>${diffCache[s.id]?`<h3>Diff</h3><pre>${esc(diffCache[s.id])}</pre>`:''}`;
-    return `${asks}<h3>Goal</h3><p class="prose">${esc(s.goal)}</p><h3>Acceptance criteria</h3><p class="prose">${esc(s.acceptance)}</p><p>${s.tasks.filter(t=>t.state==='verified').length} / ${s.tasks.length} tasks verified · Plan revision ${s.revision}</p><div class="row wrap">${['running','queued'].includes(s.state)?btn('Pause sprint','pause','','danger'):s.state==='ready'?btn('Review & merge sprint','merge','','primary'):s.state!=='merged'?`${s.approvedRevision===s.revision?btn('Resume sprint','resume','','primary'):btn('Approve plan & run','approve','','primary')}${btn('Plan with Claude','goto-chat')}`:''}</div><div class="spacer"></div><p class="muted">Tasks run sequentially in an isolated sprint worktree. Verified checkpoints stay there until you approve the final merge.</p>${s.worktree?`<p class="mono">${esc(s.worktree)}</p>`:''}${s.phase?`<p>${esc(s.phase)}</p>`:''}`;
-  }
-  function dialog(title, fields, submit, label='Save') {
-    const d=$('#dialog'); d.innerHTML=`<form><h2>${esc(title)}</h2>${fields}<p class="error" id="form-error" hidden></p><div class="row between"><button type="button" data-action="cancel-dialog">Cancel</button><button class="primary">${esc(label)}</button></div></form>`;
-    if(!d.open)d.showModal();
-    d.querySelector('form').onsubmit=async e=>{e.preventDefault();const b=d.querySelector('button.primary');b.disabled=true;try{await submit(new FormData(e.target));d.close();}catch(err){$('#form-error').hidden=false;$('#form-error').textContent=err.message;b.disabled=false;}};
-  }
-  const field=(name,label,value='',area=false)=>`<label for="form-${name}">${label}</label>${area?`<textarea id="form-${name}" name="${name}" required>${esc(value)}</textarea>`:`<input id="form-${name}" name="${name}" value="${esc(value)}" required>`}`;
-  function noteDialog(p,s,n){dialog(n?'Edit note':'New note',`${field('title','Title',n?.title)}${field('body','Note',n?.body,true)}<label>Kind</label><select name="kind">${['decision','constraint','fact','question','discovery','next'].map(k=>`<option ${n?.kind===k?'selected':''}>${k}</option>`).join('')}</select><label><input type="checkbox" name="confirmed" ${n?.confirmed?'checked':''}> Confirm this as authoritative context</label><label><input type="checkbox" name="pinned" ${n?.pinned?'checked':''}> Pin to project context</label>`,f=>command('note.save',{id:n?.id,revision:n?.revision,title:f.get('title'),body:f.get('body'),kind:f.get('kind'),sprintId:n?n.sprintId:s?.id,confirmed:f.has('confirmed'),pinned:f.has('pinned')},p,s));}
-  document.addEventListener('click',async event=>{
-    const b=event.target.closest('[data-action]');if(!b)return;
-    const p=project(),s=sprint(),a=b.dataset.action;
-    try{
-      if(a==='home'){navigate('');return;}
-      if(a==='inbox'){remember();view={project:'',sprint:'',tab:'overview',page:'inbox'};location.hash='project=&page=inbox';render();return;}
-      if(a==='project'){navigate(b.dataset.id);return;}
-      if(a==='open-scoped'){navigate(b.dataset.project,b.dataset.sprint,'activity');return;}
-      if(a==='sprint'){navigate(p.id,b.dataset.id,'overview');$('#drawer').querySelector('button').focus();return;}
-      if(a==='tab'){navigate(p.id,s.id,b.dataset.tab);return;}
-      if(a==='close-drawer'){navigate(p.id,'');return;}
-      if(a==='cancel-dialog'){$('#dialog').close();return;}
-      if(a==='add-project'){dialog('Add a local project',field('root','Absolute repository folder',''),async f=>{const r=await command('project.add',{root:f.get('root')});state=await api('/api/state');navigate(r.projectId,'');},'Add project');return;}
-      if(a==='pin'){await command('project.pin',{},state.projects.find(x=>x.id===b.dataset.project),undefined);return;}
-      if(a==='mark-read'){visited[p.id]=state.sequence;await command('project.visit',{sequence:state.sequence});render();return;}
-      if(a==='relocate'){dialog('Relocate project',field('root','New folder',p.root),f=>command('project.relocate',{root:f.get('root')},p,undefined));return;}
-      if(a==='new-sprint'){dialog('Start a sprint',field('name','Sprint name')+field('goal','What should be accomplished?','',true)+field('acceptance','How will you know it is done?','',true)+field('target','Target branch','main'),async f=>{const r=await command('sprint.create',Object.fromEntries(f),p,undefined);state=await api('/api/state');navigate(p.id,r.sprintId,'chat');},'Create sprint');return;}
-      if(a==='settings'){dialog('Project settings',field('name','Project name',p.name)+field('model','Claude model alias or ID (must be available to your account)',p.model)+`<label>Effort</label><select name="effort">${['low','medium','high','xhigh','max'].map(x=>`<option ${p.effort===x?'selected':''}>${x}</option>`).join('')}</select>`+field('checks','Verification: auto or one command per line',p.checks,true)+`<label>Links: one “label | https://…” per line</label><textarea name="links">${esc(p.links.map(l=>l.label+' | '+l.url).join('\n'))}</textarea>`,f=>command('project.settings',{...Object.fromEntries(f),links:String(f.get('links')).split('\n').filter(x=>x.trim()).map(x=>{const i=x.indexOf('|');return {label:x.slice(0,i).trim(),url:x.slice(i+1).trim()};})},p,undefined));return;}
-      if(a==='project-notes'){dialog('Project notes',notesHtml(p),async()=>{},'Close');return;}
-      if(a==='legacy'){const r=await command('legacy.list',{},p,undefined);if(!r.sprints.length){toast('No legacy board sprints in this project.');return;}dialog('Import a legacy sprint',`<p class="muted">Copies open tasks as an unapproved draft. The legacy board is not changed.</p><label>Sprint</label><select name="id">${r.sprints.map(x=>`<option value="${esc(x.id)}">${esc(x.name)} (${x.open} open)</option>`).join('')}</select>`,async f=>{const out=await command('legacy.import',{id:f.get('id')},p,undefined);state=await api('/api/state');navigate(p.id,out.sprintId,'tasks');},'Import');return;}
-      if(a==='new-note'){noteDialog(p,s);return;}
-      if(a==='edit-note'){noteDialog(p,s,p.notes.find(n=>n.id===b.dataset.id));return;}
-      if(a==='archive-note'){const n=p.notes.find(n=>n.id===b.dataset.id);await command('note.archive',{id:n.id,revision:n.revision});return;}
-      if(a==='note-task'){const n=p.notes.find(n=>n.id===b.dataset.id);dialog('Turn note into a draft task',field('title','Task title',n.title)+field('acceptance','Acceptance criteria',n.body,true),f=>command('sprint.task.add',Object.fromEntries(f),p,s));return;}
-      if(a==='goto-chat'){navigate(p.id,s.id,'chat');return;}
-      if(a==='plan-chat'){await command('sprint.chat',{text:'Read this project and the sprint goal. Propose a small ordered implementation plan with acceptance criteria in a justcode-plan block. Ask only material unresolved questions. Do not implement yet.'},p,s);return;}
-      if(a==='suggested-notes'){await command('sprint.notes.import',{},p,s);navigate(p.id,s.id,'memory');return;}
-      if(a==='use-plan'){await command('sprint.plan',{fromChat:true},p,s);navigate(p.id,s.id,'tasks');return;}
-      if(a==='add-task'){dialog('Add a task',field('title','Title')+field('acceptance','Acceptance criteria','',true),f=>command('sprint.task.add',Object.fromEntries(f),p,s));return;}
-      if(a==='edit-plan'){dialog('Edit draft tasks',field('tasks','One task per line: title | acceptance criteria',s.tasks.map(t=>t.title+' | '+t.acceptance).join('\n'),true),f=>command('sprint.plan',{tasks:String(f.get('tasks')).split('\n').filter(x=>x.trim()).map(x=>{const i=x.indexOf('|');if(i<0)throw new Error('Use title | acceptance on each line.');return {title:x.slice(0,i).trim(),acceptance:x.slice(i+1).trim()};})},p,s));return;}
-      if(a==='approve'){dialog('Approve this sprint plan',`<p>${esc(s.goal)}</p><ol>${s.tasks.map(t=>`<li><b>${esc(t.title)}</b><p>${esc(t.acceptance)}</p></li>`).join('')}</ol><p>Claude may implement, run the configured checks, review, and create isolated checkpoints. You approve the final merge separately.</p>${field('budgetUsd','Sprint budget in estimated API-equivalent USD',s.budgetUsd)}`,f=>command('sprint.approve',{budgetUsd:Number(f.get('budgetUsd'))},p,s),'Approve & run');return;}
-      if(a==='resume'){await command('sprint.resume',{},p,s);return;}
-      if(a==='pause'){await command('sprint.pause',{},p,s);return;}
-      if(a==='answer'){await command('sprint.answer',{key:b.dataset.key,id:b.dataset.id,choice:b.dataset.choice,message:document.getElementById('answer-'+b.dataset.id)?.value},p,s);return;}
-      if(a==='context'){const r=await command('sprint.context',{},p,s);dialog('Context preview',`<p class="muted">Selected durable context; the resumed Claude conversation also retains its own history.</p><pre>${esc(r.text)}</pre>`,async()=>{},'Close');return;}
-      if(a==='diff'){const r=await command('sprint.diff',{},p,s);diffCache[s.id]=r.text||'No changes.';render();return;}
-      if(a==='merge'){const r=await command('sprint.diff',{},p,s);dialog('Approve final sprint merge',`<p>Merge <b>${esc(s.name)}</b> into <b>${esc(s.target)}</b>?</p><p class="mono">${esc(s.verifiedTarget)} → ${esc(s.verifiedHead)}</p><p>All tasks are checkpointed. Checks and review apply to this candidate. Changed heads or a dirty target checkout block the merge.</p><pre>${esc(r.text||'No diff')}</pre>`,()=>command('sprint.merge',{head:s.verifiedHead,target:s.verifiedTarget},p,s),'Approve & merge');return;}
-    }catch(e){toast(e.message);}
+  const field = (name, label, value = '', ph = '') => `<label for="f-${name}">${label}</label><input class="inp" id="f-${name}" name="${name}" value="${esc(value)}" placeholder="${esc(ph)}" required>`;
+
+  document.addEventListener('click', async e => {
+    const b = e.target.closest('[data-act]');
+    if (menu && !e.target.closest('.popwrap')) { menu = ''; render(); }
+    if (!b || b.disabled) return;
+    const d = b.dataset, act = d.act;
+    try {
+      if (act === 'go') { go(d.v, d.p || (d.v === 'chat' || d.v === 'run' || d.v === 'changes' ? route.p : ''), d.job || ''); return; }
+      if (act === 'pick') { picks[d.m][+d.i] = +d.j; render(); return; }
+      if (act === 'answers') {
+        const scope = d.scope, t = scope === 'main' ? state.main : P(scope).talk, m = t.messages.find(x => x.id === d.m), qs = block(m.text, 'ask');
+        await send(scope, 'My answers:\n' + qs.map((q, i) => `${i + 1}. ${q.q} → ${(q.options || [])[picks[d.m][i]] ?? ''}`).join('\n')); return;
+      }
+      if (act === 'say') { await send(d.scope, d.text); return; }
+      if (act === 'start') { await send(d.scope, 'Start. Follow the plan.', true); return; }
+      if (act === 'stop') { await (d.key === 'main' ? command('main.stop') : command('talk.stop', {}, d.key.split(':')[0])); return; }
+      if (act === 'allow') { await command('work.answer', { key: d.key, id: d.id, choice: d.choice }); return; }
+      if (act === 'allow-always') { const pid = d.key.split(':')[0]; await command('project.permission', { mode: 'auto' }, pid); await command('work.answer', { key: d.key, id: d.id, choice: 'allow' }); toast('This chat now runs commands without asking. Change it with the shield icon.'); return; }
+      if (act === 'perm-menu') { menu = menu === d.p ? '' : d.p; render(); document.querySelector('.popt.on')?.focus(); return; }
+      if (act === 'perm') { menu = ''; await command('project.permission', { mode: d.mode }, d.p); toast(`Permissions: ${PERM[d.mode].t}`); return; }
+      if (act === 'approve') { await command('job.approve', { jobId: d.job }, d.p); toast('Approved and added to your code.'); return; }
+      if (act === 'undo') { await command('job.undo', { jobId: d.job }, d.p); toast('Undone. Your code is back as it was.'); return; }
+      if (act === 'restore') { await command('job.restore', { jobId: d.job }, d.p); return; }
+      if (act === 'app-start') { await command('app.start', {}, d.p); return; }
+      if (act === 'app-stop') { await command('app.stop', {}, d.p); return; }
+      if (act === 'app-restart') { await command('app.stop', {}, d.p); await new Promise(r => setTimeout(r, 600)); await command('app.start', {}, d.p); return; }
+      if (act === 'copy') { await navigator.clipboard.writeText(d.text); toast('Link copied.'); return; }
+      if (act === 'prompt-edit') { const x = state.prompts.find(y => y.id === d.id); Object.assign(drafts, { editPrompt: x.id, 'prompt-text': x.text, 'prompt-scope': x.projectId || '' }); render(); $('#prompt-text')?.focus(); return; }
+      if (act === 'prompt-cancel') { Object.assign(drafts, { editPrompt: '', 'prompt-text': '', 'prompt-scope': '' }); render(); return; }
+      if (act === 'prompt-del') { await command('prompt.delete', { id: d.id }); return; }
+      if (act === 'close-dialog') { $('#dialog').close(); return; }
+      if (act === 'add-project') { dialog('Add a project', field('root', 'Project folder (a Git repository)', '', '/Users/you/code/my-app') + '<p class="sm muted">Paste the full path of the folder. JustCode only adds a .justcode folder inside it.</p>', async f => { const r = await command('project.add', { root: f.get('root') }); state = await api('/api/state'); go('chat', r.projectId); }, 'Add project'); return; }
+      if (act === 'settings') {
+        const p = P(d.p);
+        dialog(`${p.name} settings`, field('name', 'Name', p.name) + field('model', 'Claude model', p.model, 'sonnet') + `<label for="f-effort">Effort</label><select class="inp" id="f-effort" name="effort">${['', 'low', 'medium', 'high', 'xhigh', 'max'].map(x => `<option value="${x}" ${p.effort === x ? 'selected' : ''}>${x || 'model default'}</option>`).join('')}</select>` + field('checks', 'Tests to run after each change (auto, or one command per line)', p.checks),
+          f => command('project.settings', { name: f.get('name'), model: f.get('model'), effort: f.get('effort'), checks: f.get('checks'), links: p.links }, p.id), 'Save',
+          btn('Remove project', 'remove-project', `data-p="${p.id}"`, 'g'));
+        return;
+      }
+      if (act === 'remove-project') { if (!confirm('Remove this project from JustCode? Your files are not touched.')) return; await command('project.remove', {}, d.p); $('#dialog').close(); go(phone() ? 'list' : 'main'); return; }
+    } catch (err) { toast(err.message); }
   });
-  document.addEventListener('submit',async e=>{if(e.target.id!=='chat-form')return;e.preventDefault();const p=project(),s=sprint(),box=document.getElementById('draft-'+s.id),text=box.value.trim();if(!text)return;try{await command('sprint.chat',{text},p,s);box.value='';drafts[box.id]='';}catch(err){toast(err.message);}});
-  document.addEventListener('input',e=>{if(e.target.id==='project-search'){filter=e.target.value;render();}if(e.target.id==='note-search'){const q=e.target.value.toLowerCase();document.querySelectorAll('[data-note-search]').forEach(n=>n.hidden=!n.dataset.noteSearch.includes(q));}});
-  document.addEventListener('change',e=>{if(e.target.id==='project-filter'){mode=e.target.value;render();}});
-  window.addEventListener('hashchange',()=>{parseHash();render();});
-  window.addEventListener('beforeunload',remember);
-  document.addEventListener('keydown',e=>{
-    if($('#dialog').open||e.metaKey||e.ctrlKey||e.altKey)return;
-    if(e.key==='Escape'&&view.sprint){navigate(view.project,'');return;}
-    if(e.target.matches('input,textarea,select'))return;
-    const afterG=pendingG;pendingG=false;
-    if(e.key==='/'){e.preventDefault();($('#note-search')||$('#project-search'))?.focus();}
-    else if(afterG&&e.key==='h')navigate('');
-    else if(afterG&&e.key==='i')document.querySelector('[data-action="inbox"]').click();
-    else if(e.key==='g'){pendingG=true;setTimeout(()=>pendingG=false,800);}
+  document.addEventListener('submit', async e => {
+    const f = e.target.closest('[data-form]'); if (!f) return; e.preventDefault();
+    try {
+      if (f.dataset.form === 'send') { const box = f.querySelector('textarea'), text = box.value.trim(); if (!text) return; await send(f.dataset.scope, text); box.value = ''; return; }
+      if (f.dataset.form === 'prompt') { await command('prompt.save', { id: drafts.editPrompt || undefined, text: $('#prompt-text').value, projectId: $('#prompt-scope').value || undefined }); Object.assign(drafts, { editPrompt: '', 'prompt-text': '', 'prompt-scope': '' }); toast('Saved. It shows above the chat box.'); render(); }
+    } catch (err) { toast(err.message); }
   });
-  async function boot(){
-    const params=new URLSearchParams(location.hash.slice(1)),token=params.get('connect');
-    if(token){history.replaceState(null,'','/');await api('/api/bootstrap',{token});}
-    parseHash();state=await api('/api/state');online=true;render();
-    stream=new EventSource('/api/events');stream.onmessage=e=>{state=JSON.parse(e.data);online=true;render();};stream.onerror=()=>{online=false;render();};
+  document.addEventListener('input', e => { if (e.target.id) drafts[e.target.id] = e.target.value; if (e.target.matches('textarea.box')) { e.target.style.height = 'auto'; e.target.style.height = Math.min(200, e.target.scrollHeight) + 'px'; } });
+  document.addEventListener('change', e => { if (e.target.id) drafts[e.target.id] = e.target.value; });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && menu) { const id = menu; menu = ''; render(); document.querySelector(`[data-act="perm-menu"][data-p="${id}"]`)?.focus(); return; } if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches('textarea.box')) { e.preventDefault(); e.target.form.requestSubmit(); } });
+  window.addEventListener('popstate', () => { parseHash(); render(true); });
+  addEventListener('resize', () => render());
+
+  async function boot() {
+    const token = new URLSearchParams(location.hash.slice(1)).get('connect');
+    if (token) { history.replaceState(null, '', '/'); await api('/api/bootstrap', { token }); }
+    parseHash(); state = await api('/api/state'); online = true; render(true);
+    stream = new EventSource('/api/events');
+    stream.onmessage = e => { state = JSON.parse(e.data); online = true; render(); };
+    stream.onerror = () => { online = false; render(); api('/api/state').then(v => { state = v; online = true; render(); }, () => undefined); };
   }
-  boot().catch(e=>{$('#main').innerHTML=`<div class="empty"><div class="eyebrow">JustCode local control center</div><h1>Connect to your workspace</h1><p>${esc(e.message)}</p><p>Run <code>just-code-ai open</code> for a fresh sign-in link.</p></div>`;});
+  boot().catch(e => { $('#main').innerHTML = `<div class="empty"><h1>Connect to JustCode</h1><p>${esc(e.message)}</p><p>Run <code>just-code-ai open</code> for a fresh sign-in link.</p></div>`; });
 })();

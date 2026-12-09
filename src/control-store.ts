@@ -29,17 +29,31 @@ export interface ControlNote {
   source?: string; revision: number; updated: number;
   history: { body: string; title: string; at: number }[];
 }
+export interface TalkMessage { id: string; role: 'user' | 'assistant' | 'error'; text: string; at: number; jobId?: string }
+export interface Talk { sessionId?: string; contextTokens?: number; messages: TalkMessage[] }
+export interface Job {
+  id: string; request: string; big: boolean; state: 'working' | 'ready' | 'applied' | 'undone';
+  base: string; target: string; branch: string; head?: string; files?: { file: string; add: number; del: number }[];
+  checks?: CheckResult[]; summary?: string; note?: string; applied?: { from: string; to: string }; reverted?: boolean; pruned?: boolean;
+  created: number; updated: number;
+}
+export interface SavedPrompt { id: string; text: string; projectId?: string }
 export interface ControlEvent { sequence: number; at: number; projectId: string; sprintId?: string; text: string }
 export interface ControlProject {
   id: string; name: string; root: string; commonDir: string; pinned: boolean;
   checks: string; model: string; effort: string; sprints: ControlSprint[]; notes: ControlNote[];
   lastVisited: number; links: { label: string; url: string }[];
+  talk: Talk; jobs: Job[];
+  // What Claude may do in this project's chat: ask before other commands, run any command in the safe copy, or only read.
+  permission?: 'ask' | 'auto' | 'read';
 }
 export interface Receipt { fingerprint: string; state: 'pending' | 'done' | 'failed'; result?: unknown; error?: string; at: number }
 export interface ControlData {
   version: 1; revision: number; sequence: number; projects: ControlProject[];
   events: ControlEvent[]; receipts: Record<string, Receipt>;
+  main: Talk; prompts: SavedPrompt[];
 }
+export const DEFAULT_PROMPTS = ['Run tests and fix', 'Review my changes', 'Explain this project simply', 'Update the README'];
 export const uid = () => randomUUID();
 export const textField = (value: unknown, name: string, max = 16000): string => {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error(`${name} must contain 1–${max} characters.`);
@@ -78,7 +92,11 @@ export class ControlStore {
     if (fs.existsSync(this.file)) {
       this.data = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       if (this.data.version !== 1 || !Array.isArray(this.data.projects) || !this.data.receipts) throw new Error('Unsupported or corrupt control.json. Restore a backup; the file was not overwritten.');
-    } else this.data = { version: 1, revision: 0, sequence: 0, projects: [], events: [], receipts: {} };
+    } else this.data = { version: 1, revision: 0, sequence: 0, projects: [], events: [], receipts: {}, main: { messages: [] }, prompts: DEFAULT_PROMPTS.map(text => ({ id: uid(), text })) };
+    // Fields added by the simple center; older files get empty defaults.
+    this.data.main ??= { messages: [] };
+    this.data.prompts ??= DEFAULT_PROMPTS.map(text => ({ id: uid(), text }));
+    for (const p of this.data.projects) { p.talk ??= { messages: [] }; p.jobs ??= []; }
   }
   save() { pruneReceipts(this.data); this.data.revision++; atomicJson(this.file, this.data); this.events.emit('change'); }
   project(id: unknown) {
