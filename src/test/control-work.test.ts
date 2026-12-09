@@ -255,3 +255,12 @@ test('a big job worktree links the real .env files instead of copying them, and 
     linkSettings(p.root, wt);
   } finally { await s.close(); f.clean(); }
 });
+
+test('the snapshot shows each project current branch', async () => {
+  const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps);
+  try {
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId;
+    s.snapshot();
+    await waitFor(() => (s.snapshot().projects.find(p => p.id === id) as any).branch === 'main');
+  } finally { await s.close(); f.clean(); }
+});
