@@ -125,8 +125,12 @@
   function viewRun(p) {
     const a = state.work.apps[p.id], st = a?.state;
     let body;
-    if (!p.canRun && !a) body = `<div class="card empty"><h2>No start command found</h2><p class="muted">JustCode looks for a dev, start or serve script in package.json.</p>${btn('Ask Claude to add one', 'say', `data-scope="${p.id}" data-text="Add a dev script to package.json that starts this app locally."`, 'p')}</div>`;
-    else if (!a || st === 'stopped') body = `<div class="card empty"><h2>The app is not running</h2><p class="muted">${a ? `Last time: ${esc(a.cmd)}` : 'JustCode runs the project\'s own dev script.'}</p>${btn('Run app', 'app-start', `data-p="${p.id}"`, 'p')}</div>`;
+    const plans = p.runPlans || [], pick = drafts['plan-' + p.id] || (plans.find(x => x.ready) || plans[0] || {}).id;
+    const chooser = plans.length > 1 ? `<div class="col">${plans.map(x => `<button type="button" class="qopt ${x.id === pick ? 'on' : ''}" role="radio" aria-checked="${x.id === pick}" data-act="plan" data-p="${p.id}" data-plan="${x.id}"><i></i><span class="grow"><b>${esc(x.label)}</b>${x.ready ? '' : ` <span class="chip bad">needs ${esc(x.needs)}</span>`}<span class="sm muted mono plan-cmd">${esc(x.cmd)}</span></span></button>`).join('')}</div>`
+      : plans.length ? `<span class="sm muted mono plan-cmd">${esc(plans[0].cmd)}</span>` : '';
+    const chosen = plans.find(x => x.id === pick);
+    if (!plans.length && (!a || st === 'stopped')) body = `<div class="card empty"><h2>JustCode couldn't tell how to start this project</h2><p class="muted">It looks for Docker Compose, a Dockerfile, package.json scripts, Django, FastAPI, Flask, Rails, Laravel, Go, Rust and Makefile targets, in the project folder and its subfolders.</p>${btn('Ask Claude how to start it', 'say', `data-scope="${p.id}" data-goto="1" data-text="How do I start this project on my computer? Only explain the steps; don't change any files."`, 'p')}</div>`;
+    else if (!a || st === 'stopped') body = `<div class="card"><h3>${a ? 'The app is not running' : 'How to start it'}</h3>${chooser}<div class="row">${btn('Run app', 'app-start', `data-p="${p.id}" data-plan="${esc(pick || '')}" ${chosen && !chosen.ready ? 'disabled' : ''}`, 'p')}${chosen && !chosen.ready ? `<span class="sm muted">Install ${esc(chosen.needs)} first, or pick another way.</span>` : ''}</div></div>`;
     else if (st === 'starting') body = `<div class="card"><div class="working"><span class="spin"></span><div class="grow"><b>Starting…</b><div class="sm muted mono">${esc(a.cmd)}</div></div>${btn('Cancel', 'app-stop', `data-p="${p.id}"`)}</div></div>`;
     else if (st === 'running') body = `<div class="card"><div class="row between wrapf"><div class="row"><span class="dot run"></span><b>Running</b><span class="sm muted mono">${esc(a.cmd)}</span></div><div class="row">${btn('Restart', 'app-restart', `data-p="${p.id}"`)}${btn('Stop', 'app-stop', `data-p="${p.id}"`)}</div></div>
       ${a.urls.map(u => `<div class="linkrow"><div class="col grow"><span class="sm muted">${esc(u.label)}</span><span class="u">${esc(u.url)}</span></div>${btn('Copy', 'copy', `data-text="${esc(u.url)}"`)}<a class="btn p" href="${esc(u.url)}" target="_blank" rel="noopener noreferrer">Open</a></div>`).join('')}</div>`;
@@ -261,9 +265,10 @@
       if (act === 'approve') { await command('job.approve', { jobId: d.job }, d.p); toast('Approved and added to your code.'); return; }
       if (act === 'undo') { await command('job.undo', { jobId: d.job }, d.p); toast('Undone. Your code is back as it was.'); return; }
       if (act === 'restore') { await command('job.restore', { jobId: d.job }, d.p); return; }
-      if (act === 'app-start') { await command('app.start', {}, d.p); return; }
+      if (act === 'app-start') { await command('app.start', { plan: d.plan || undefined }, d.p); return; }
+      if (act === 'plan') { drafts['plan-' + d.p] = d.plan; render(); return; }
       if (act === 'app-stop') { await command('app.stop', {}, d.p); return; }
-      if (act === 'app-restart') { await command('app.stop', {}, d.p); await new Promise(r => setTimeout(r, 600)); await command('app.start', {}, d.p); return; }
+      if (act === 'app-restart') { const plan = state.work.apps[d.p]?.plan; await command('app.stop', {}, d.p); await new Promise(r => setTimeout(r, 1500)); await command('app.start', { plan }, d.p); return; }
       if (act === 'copy') { await navigator.clipboard.writeText(d.text); toast('Link copied.'); return; }
       if (act === 'prompt-edit') { const x = state.prompts.find(y => y.id === d.id); Object.assign(drafts, { editPrompt: x.id, 'prompt-text': x.text, 'prompt-scope': x.projectId || '' }); render(); $('#prompt-text')?.focus(); return; }
       if (act === 'prompt-cancel') { Object.assign(drafts, { editPrompt: '', 'prompt-text': '', 'prompt-scope': '' }); render(); return; }

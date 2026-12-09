@@ -7,7 +7,8 @@ import { EventEmitter } from 'events';
 import { ControlService } from '../control-service';
 import { uid } from '../control-store';
 import { AgentSession } from '../control-runtime';
-import { lastBlock, startScript } from '../control-work';
+import { lastBlock } from '../control-work';
+import { runPlans, composePorts } from '../control-run';
 import { SessionOptions, Answer } from '../session';
 import * as g from '../git';
 
@@ -131,7 +132,7 @@ test('run app starts the dev script, shows the printed link and stops', async ()
   const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps);
   try {
     fs.writeFileSync(path.join(f.root, 'package.json'), JSON.stringify({ scripts: { dev: 'node -e "console.log(\'  Local:   http://localhost:5173/\');setInterval(()=>{},1000)"' } }));
-    assert.deepEqual(startScript(f.root), { cmd: 'npm', args: ['run', 'dev'] });
+    assert.equal(runPlans(f.root)[0].parts[0].cmd, 'npm run dev');
     const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId;
     await cmd(s, 'app.start', id);
     await waitFor(() => s.work.apps.get(id)?.state === 'running');
@@ -160,5 +161,43 @@ test('permission per chat: read only never edits, allow everything lets any comm
     o = await turn(6); assert.equal(o.readOnly, true); assert.deepEqual(o.tools, ['Read', 'Glob', 'Grep']);
     assert.equal(p.jobs.length, jobs, 'read only makes no change');
     await assert.rejects(cmd(s, 'project.permission', id, { mode: 'root' }), /Unknown permission/);
+  } finally { await s.close(); f.clean(); }
+});
+
+test('run app detection covers Docker Compose, split frontend/backend, Dockerfile, Python and nothing, without changing the project', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-run-'));
+  const put = (f: string, text: string) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), text); };
+  try {
+    const a = path.join(dir, 'a'); fs.mkdirSync(a);
+    assert.deepEqual(runPlans(a), [], 'nothing to run');
+    put('b/docker-compose.yml', 'services:\n  backend:\n    build: .\n    ports:\n      - "${BACKEND_PORT}:8060"\n  web:\n    ports:\n      - "${WEB_PORT:-4300}:4200"\n      - 9000\nvolumes:\n  data:\n');
+    put('b/.env', 'BACKEND_PORT=8061\nSECRET=x\n');
+    put('b/frontend/package.json', JSON.stringify({ scripts: { start: 'ng serve' } }));
+    put('b/backend/manage.py', '');
+    const b = runPlans(path.join(dir, 'b'));
+    assert.deepEqual(b.map(x => x.label), ['Docker Compose', 'Without Docker']);
+    assert.deepEqual(b[0].parts[0].ports, [8061, 4300, 9000]);
+    assert.deepEqual(b[1].parts.map(x => [x.label, x.cmd, x.ports]), [['backend', 'python3 manage.py runserver', [8000]], ['frontend', 'npm run start', [4200]]]);
+    put('c/Dockerfile', 'FROM node\nEXPOSE 3000\n');
+    assert.match(runPlans(path.join(dir, 'c'))[0].parts[0].cmd, /docker build -t jc-c \. && docker run --rm -p 3000:3000 jc-c/);
+    put('d/main.py', 'from fastapi import FastAPI\napp = FastAPI()\n'); put('d/.venv/bin/python', '');
+    assert.match(runPlans(path.join(dir, 'd'))[0].parts[0].cmd, /\.venv\/bin\/python" -m uvicorn main:app/);
+    assert.deepEqual(composePorts('services:\n  x:\n    ports:\n      - "127.0.0.1:5432:5432"\n'), [{ service: 'x', port: 5432 }]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('run app starts every part and finds the link from the expected port when the app prints none', async () => {
+  const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps);
+  try {
+    for (const [dir, port] of [['api', 5291], ['web', 5292]] as const) {
+      fs.mkdirSync(path.join(f.root, dir));
+      fs.writeFileSync(path.join(f.root, dir, 'package.json'), JSON.stringify({ scripts: { dev: `PORT=${port} node -e "require('http').createServer((q,r)=>r.end('ok')).listen(process.env.PORT)"` } }));
+    }
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId;
+    await cmd(s, 'app.start', id);
+    await waitFor(() => (s.work.apps.get(id)?.urls.length ?? 0) === 2);
+    assert.deepEqual(s.work.apps.get(id)!.urls.map(u => u.url).sort(), ['http://localhost:5291/', 'http://localhost:5292/']);
+    await cmd(s, 'app.stop', id);
+    await waitFor(() => s.work.apps.get(id)!.procs.every(p => p.exitCode !== null || p.signalCode !== null));
   } finally { await s.close(); f.clean(); }
 });

@@ -1,6 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import * as net from 'net';
 import { spawn, ChildProcess } from 'child_process';
+import { runPlans } from './control-run';
 import { Session, SessionOptions, TurnEnd, Answer } from './session';
 import { claudeBin, claudeEnv, sessionExists } from './claude';
 import { ControlStore, ControlProject, Talk, Job, uid } from './control-store';
@@ -22,18 +24,10 @@ const SMALL_BIG = [
 ].join('\n');
 const MAIN = 'You are the JustCode main chat. You see a status summary of all the user\'s projects and may read their files. You never edit anything. Answer in plain words, briefly; name the project for each point.';
 
-export interface AppRun { cmd: string; state: 'starting' | 'running' | 'stopped' | 'failed'; lines: string[]; urls: { label: string; url: string }[]; started: number; proc?: ChildProcess }
+export interface AppRun { plan: string; cmd: string; state: 'starting' | 'running' | 'stopped' | 'failed'; lines: string[]; urls: { label: string; url: string }[]; started: number; procs: ChildProcess[] }
+export const onPath = (bin: string) => (process.env.PATH ?? '').split(path.delimiter).concat(['/usr/local/bin', '/opt/homebrew/bin']).some(d => d && fs.existsSync(path.join(d, bin)));
 const URL_RE = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|\d{1,3}(?:\.\d{1,3}){3}):\d{2,5}[^\s"'<>)]*/g;
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
-
-export function startScript(root: string): { cmd: string; args: string[] } | undefined {
-  try {
-    const scripts = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts ?? {};
-    const name = ['dev', 'start', 'serve'].find(n => typeof scripts[n] === 'string');
-    if (name) { const pm = C.packageManager(root); return { cmd: pm, args: pm === 'yarn' ? [name] : ['run', name] }; }
-  } catch { /* no package.json */ }
-  return undefined;
-}
 
 export const lastBlock = (text: string, kind: 'ask' | 'plan') => {
   const m = new RegExp('```justcode-' + kind + '\\s*([\\s\\S]*?)```').exec(text);
@@ -49,7 +43,7 @@ export class ControlWork {
   view() {
     return {
       live: [...this.live].map(([id, s]) => ({ id, steps: s.steps.filter(x => x.kind === 'say' || x.kind === 'tool').slice(-6).map(x => x.text), asks: [...s.asks.values()] })),
-      apps: Object.fromEntries([...this.apps].map(([id, a]) => [id, { cmd: a.cmd, state: a.state, lines: a.lines.slice(-12), urls: a.urls, started: a.started }])),
+      apps: Object.fromEntries([...this.apps].map(([id, a]) => [id, { plan: a.plan, cmd: a.cmd, state: a.state, lines: a.lines.slice(-12), urls: a.urls, started: a.started }])),
     };
   }
   answer(key: string, a: Answer) { if (!this.live.get(key)?.answer(a)) throw new Error('This question has expired.'); }
@@ -192,35 +186,58 @@ export class ControlWork {
       .catch(e => { talk.messages.push({ id: uid(), role: 'error', text: String(e.message), at: Date.now() }); this.store.save(); });
   }
 
-  // Run app: the project's own dev/start script. Links come from what the app prints.
-  startApp(p: ControlProject) {
+  // Run app: one of the project's own ways of starting (see control-run). Every part runs in its own process group;
+  // links come from what the app prints, or from its expected ports once they answer.
+  startApp(p: ControlProject, planId?: string) {
     const cur = this.apps.get(p.id); if (cur && (cur.state === 'running' || cur.state === 'starting')) return;
-    const s = startScript(p.root); if (!s) throw new Error('No dev or start script found in package.json. Ask Claude to add one.');
-    const run: AppRun = { cmd: [s.cmd, ...s.args].join(' '), state: 'starting', lines: [], urls: [], started: Date.now() };
-    const proc = spawn(s.cmd, s.args, { cwd: p.root, env: claudeEnv(), detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], shell: process.platform === 'win32' });
-    run.proc = proc; this.apps.set(p.id, run);
-    const take = (b: Buffer) => {
-      for (const raw of b.toString().split(/\r?\n/)) {
-        const line = raw.replace(ANSI, '').trimEnd(); if (!line.trim()) continue;
-        run.lines.push(line.slice(0, 400)); if (run.lines.length > 200) run.lines.shift();
-        for (const url of line.match(URL_RE) ?? []) {
-          const clean = url.replace(/[.,;]+$/, '').replace('0.0.0.0', 'localhost');
-          if (!run.urls.some(u => u.url === clean)) run.urls.push({ label: /network/i.test(line) ? 'On your network' : run.urls.length ? `Link ${run.urls.length + 1}` : 'On this computer', url: clean });
+    const plans = runPlans(p.root), plan = plans.find(x => x.id === planId) ?? plans.find(x => !x.needs || onPath(x.needs)) ?? plans[0];
+    if (!plan) throw new Error('JustCode could not tell how to start this project.');
+    if (plan.needs && !onPath(plan.needs)) throw new Error(`${plan.label} needs ${plan.needs}, which is not installed on this computer.`);
+    const run: AppRun = { plan: plan.id, cmd: plan.parts.map(x => x.cmd).join('  +  '), state: 'starting', lines: [], urls: [], started: Date.now(), procs: [] };
+    this.apps.set(p.id, run);
+    const many = plan.parts.length > 1;
+    const addUrl = (url: string, label: string) => { if (!run.urls.some(u => u.url === url)) run.urls.push({ label, url }); if (run.state === 'starting') run.state = 'running'; };
+    for (const part of plan.parts) {
+      const proc = spawn(part.cmd, { cwd: part.cwd, env: { ...claudeEnv(), FORCE_COLOR: '0' }, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], shell: true });
+      run.procs.push(proc);
+      const take = (b: Buffer) => {
+        for (const raw of b.toString().split(/\r?\n/)) {
+          const line = raw.replace(ANSI, '').trimEnd(); if (!line.trim()) continue;
+          run.lines.push((many ? `[${part.label}] ` : '') + line.slice(0, 400)); if (run.lines.length > 300) run.lines.shift();
+          for (const url of line.match(URL_RE) ?? []) addUrl(url.replace(/[.,;]+$/, '').replace('0.0.0.0', 'localhost'), /network/i.test(line) ? 'On your network' : many ? part.label : 'On this computer');
         }
-        if (run.urls.length && run.state === 'starting') run.state = 'running';
+        this.emit();
+      };
+      proc.stdout!.on('data', take); proc.stderr!.on('data', take);
+      proc.on('error', e => { run.state = 'failed'; run.lines.push(e.message); this.emit(); });
+      proc.on('exit', code => {
+        if (run.state === 'stopped') return;
+        // One part stopping takes the others down: a half-running app only confuses.
+        run.lines.push(`${many ? `[${part.label}] ` : ''}stopped (exit code ${code ?? 'signal'})`);
+        run.state = code === 0 && run.urls.length ? 'stopped' : 'failed'; this.killAll(run); this.emit();
+      });
+    }
+    // Apps that print no link (Docker, Django) still get one when their expected port answers.
+    const ports = plan.parts.flatMap(x => x.ports.map(port => ({ port, label: many || plan.parts[0].ports.length > 1 ? `${x.label === 'docker compose' ? 'Port' : x.label} ${port}` : 'On this computer' })));
+    const probe = setInterval(() => {
+      if (run.state === 'stopped' || run.state === 'failed') { clearInterval(probe); return; }
+      for (const x of ports) {
+        const sock = net.connect({ host: '127.0.0.1', port: x.port });
+        sock.setTimeout(800); sock.on('connect', () => { sock.destroy(); addUrl(`http://localhost:${x.port}/`, x.label); this.emit(); });
+        sock.on('error', () => sock.destroy()); sock.on('timeout', () => sock.destroy());
       }
-      this.emit();
-    };
-    proc.stdout!.on('data', take); proc.stderr!.on('data', take);
-    proc.on('error', e => { run.state = 'failed'; run.lines.push(e.message); this.emit(); });
-    proc.on('exit', code => { run.proc = undefined; if (run.state !== 'stopped') run.state = code === 0 && run.urls.length ? 'stopped' : 'failed'; this.emit(); });
+    }, 1500);
     this.emit();
+  }
+  private killAll(run: AppRun) {
+    for (const proc of run.procs) if (proc.pid && proc.exitCode === null) {
+      const pid = proc.pid, kill = (sig: NodeJS.Signals) => { try { process.kill(process.platform === 'win32' ? pid : -pid, sig); } catch { /* gone */ } };
+      kill('SIGINT'); setTimeout(() => kill('SIGTERM'), 5000).unref(); setTimeout(() => kill('SIGKILL'), 12000).unref();
+    }
   }
   stopApp(id: string) {
     const run = this.apps.get(id); if (!run) return;
-    run.state = 'stopped';
-    if (run.proc?.pid) { try { process.kill(process.platform === 'win32' ? run.proc.pid : -run.proc.pid, 'SIGTERM'); } catch { run.proc.kill('SIGTERM'); } }
-    this.emit();
+    run.state = 'stopped'; this.killAll(run); this.emit();
   }
 
   // Branches of discarded or added jobs are kept 7 days, then deleted.

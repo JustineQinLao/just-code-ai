@@ -3,7 +3,8 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import { ControlStore, ControlProject, ControlSprint, ControlNote, textField, uid, validateTasks, contextFor, stableContext } from './control-store';
 import { ControlRuntime, RuntimeDeps } from './control-runtime';
-import { ControlWork, startScript } from './control-work';
+import { ControlWork, onPath } from './control-work';
+import { runPlans, RunPlan } from './control-run';
 import { findProjects } from './control-folders';
 import * as g from './git';
 import * as C from './checks';
@@ -36,12 +37,19 @@ export class ControlService {
     this.work = new ControlWork(this.store, p => this.runtime.acquire(p), deps, dir);
     for (const p of this.store.data.projects) if (fs.existsSync(p.root)) void this.work.prune(p).catch(() => undefined);
   }
+  // Ways to start each project, re-read at most every 10 seconds (snapshots are frequent).
+  private planCache = new Map<string, { at: number; plans: (Pick<RunPlan, 'id' | 'label'> & { cmd: string; ready: boolean; needs?: string })[] }>();
+  private plans(p: ControlProject) {
+    const hit = this.planCache.get(p.id); if (hit && Date.now() - hit.at < 10_000) return hit.plans;
+    const plans = fs.existsSync(p.root) ? runPlans(p.root).map(x => ({ id: x.id, label: x.label, needs: x.needs, ready: !x.needs || onPath(x.needs), cmd: x.parts.map(y => `${y.label}: ${y.cmd}`).join('\n') })) : [];
+    this.planCache.set(p.id, { at: Date.now(), plans }); return plans;
+  }
   snapshot() {
     return { revision: this.store.data.revision, sequence: this.store.data.sequence,
       projects: this.store.data.projects.map(p => ({ ...p, available: fs.existsSync(p.root),
         detectedChecks: fs.existsSync(p.root) ? C.checksFor(p.root, p.checks) : [],
         sprints: p.sprints.map(s => ({ ...s, chat: { ...s.chat, messages: s.chat.messages.slice(-50) } })),
-        talk: { messages: p.talk.messages.slice(-80) }, jobs: p.jobs.slice(-30), canRun: fs.existsSync(p.root) && !!startScript(p.root),
+        talk: { messages: p.talk.messages.slice(-80) }, jobs: p.jobs.slice(-30), runPlans: this.plans(p),
       })), events: recentPerProject(this.store.data.events, 100), live: this.runtime.view(),
       main: { messages: this.store.data.main.messages.slice(-80) }, prompts: this.store.data.prompts, work: this.work.view() };
   }
@@ -114,7 +122,7 @@ export class ControlService {
       if (c.type === 'job.restore') { this.work.restore(p, job); this.store.save(); return; }
       if (c.type === 'job.diff') return { text: await this.work.diff(p, job) };
     }
-    if (c.type === 'app.start') { this.work.startApp(p); return; }
+    if (c.type === 'app.start') { this.work.startApp(p, typeof v.plan === 'string' ? v.plan : undefined); return; }
     if (c.type === 'app.stop') { this.work.stopApp(p.id); return; }
     if (c.type === 'project.remove') {
       if (this.work.live.has(`${p.id}:talk`)) throw new Error('Wait for Claude to finish first.');
