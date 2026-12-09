@@ -63,7 +63,9 @@ export function linkSettings(root: string, wt: string) {
 }
 const MAIN = 'You are the JustCode main chat. You see a status summary of all the user\'s projects and may read their files. You never edit anything. Answer in plain words, briefly; name the project for each point.';
 
-export interface AppRun { plan: string; cmd: string; state: 'starting' | 'running' | 'stopped' | 'failed'; lines: string[]; urls: { label: string; url: string }[]; started: number; procs: ChildProcess[] }
+export interface AppRun { plan: string; cmd: string; state: 'starting' | 'running' | 'stopped' | 'failed'; lines: string[]; urls: { label: string; url: string }[]; started: number; procs: ChildProcess[]
+  // Ports the project says it serves on that have not given a web answer yet (shown, so a missing link is explained).
+  waiting: { port: number; name: string }[]; domains?: string[] }
 // Names that resolve to this computer (for example through /etc/hosts).
 export async function localDomains(names: string[]) {
   const out: string[] = [];
@@ -124,7 +126,7 @@ export class ControlWork {
   view() {
     return {
       live: [...this.live].map(([id, s]) => ({ id, steps: s.steps.filter(x => x.kind === 'say' || x.kind === 'tool').slice(-6).map(x => x.text), asks: [...s.asks.values()] })),
-      apps: Object.fromEntries([...this.apps].map(([id, a]) => [id, { plan: a.plan, cmd: a.cmd, state: a.state, lines: a.lines.slice(-12), urls: a.urls, started: a.started }])),
+      apps: Object.fromEntries([...this.apps].map(([id, a]) => [id, { plan: a.plan, cmd: a.cmd, state: a.state, waiting: a.waiting, domains: a.domains, lines: a.lines.slice(-12), urls: a.urls, started: a.started }])),
     };
   }
   answer(key: string, a: Answer) { if (!this.live.get(key)?.answer(a)) throw new Error('This question has expired.'); }
@@ -311,8 +313,9 @@ export class ControlWork {
     const plans = runPlans(p.root), plan = plans.find(x => x.id === planId) ?? plans.find(x => !x.needs || onPath(x.needs)) ?? plans[0];
     if (!plan) throw new Error('JustCode could not tell how to start this project.');
     if (plan.needs && !onPath(plan.needs)) throw new Error(`${plan.label} needs ${plan.needs}, which is not installed on this computer.`);
-    const run: AppRun = { plan: plan.id, cmd: plan.parts.map(x => x.cmd).join('  +  '), state: 'starting', lines: [], urls: [], started: Date.now(), procs: [] };
+    const run: AppRun = { plan: plan.id, cmd: plan.parts.map(x => x.cmd).join('  +  '), state: 'starting', lines: [], urls: [], started: Date.now(), procs: [], waiting: plan.parts.flatMap(x => x.ports.map(port => ({ port, name: x.names?.[port] ?? x.label }))) };
     this.apps.set(p.id, run);
+    void localDomains(plan.domains ?? []).then(d => { run.domains = d; this.emit(); });
     const many = plan.parts.length > 1;
     const addUrl = (url: string, label: string) => { if (!run.urls.some(u => u.url === url)) run.urls.push({ label, url }); if (run.state === 'starting') run.state = 'running'; };
     for (const part of plan.parts) {
@@ -346,6 +349,7 @@ export class ControlWork {
         const lib = secure(x.port) ? https : http;
         const req = lib.get({ host: '127.0.0.1', port: x.port, path: '/', timeout: 1500, rejectUnauthorized: false }, res => {
           res.resume();
+          run.waiting = run.waiting.filter(w => w.port !== x.port);
           const base = `${secure(x.port) ? 'https' : 'http'}://localhost${x.port === 443 || x.port === 80 ? '' : `:${x.port}`}/`;
           // The project's own domains that point at this computer come first: they match its certificates and cookies.
           void localDomains(plan.domains ?? []).then(names => {

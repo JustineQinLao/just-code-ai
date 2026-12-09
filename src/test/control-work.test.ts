@@ -184,6 +184,7 @@ test('run app detection covers Docker Compose, split frontend/backend, Dockerfil
     const b = runPlans(path.join(dir, 'b'));
     assert.deepEqual(b.map(x => x.label), ['Docker Compose', 'Without Docker']);
     assert.deepEqual(b[0].parts[0].ports, [8061, 4300, 9000]);
+    assert.deepEqual(b[0].parts[0].names, { 8061: 'backend', 4300: 'web', 9000: 'web' }, 'ports are named after their service');
     assert.deepEqual(b[1].parts.map(x => [x.label, x.cmd, x.ports]), [['backend', 'python3 manage.py runserver', [8000]], ['frontend', 'npm run start', [4200]]]);
     put('c/Dockerfile', 'FROM node\nEXPOSE 3000\n');
     assert.match(runPlans(path.join(dir, 'c'))[0].parts[0].cmd, /docker build -t jc-c \. && docker run --rm -p 3000:3000 jc-c/);
@@ -204,6 +205,7 @@ test('run app starts every part and finds the link from the expected port when t
     await cmd(s, 'app.start', id);
     await waitFor(() => (s.work.apps.get(id)?.urls.length ?? 0) === 2);
     assert.deepEqual(s.work.apps.get(id)!.urls.map(u => u.url).sort(), ['http://localhost:5291/', 'http://localhost:5292/']);
+    assert.deepEqual(s.work.apps.get(id)!.waiting, [], 'every expected port answered');
     await cmd(s, 'app.stop', id);
     await waitFor(() => s.work.apps.get(id)!.procs.every(p => p.exitCode !== null || p.signalCode !== null));
   } finally { await s.close(); f.clean(); }

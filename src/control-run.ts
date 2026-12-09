@@ -5,7 +5,7 @@ import * as C from './checks';
 // How to start a project for "Run app". A plan is one way to start it (Docker Compose, or each part on its own);
 // a part is one command in one folder. Ports are where the app is expected to answer, so a link shows even
 // when the app prints none (Docker, Django).
-export interface RunPart { label: string; cmd: string; cwd: string; ports: number[] }
+export interface RunPart { label: string; cmd: string; cwd: string; ports: number[]; names?: Record<number, string> }
 export interface RunPlan { id: string; label: string; parts: RunPart[]; needs?: string; domains?: string[] }
 
 // Run app never changes the project: it only uses ways of starting it that its own files already define.
@@ -105,7 +105,7 @@ export function runPlans(root: string): RunPlan[] {
   const compose = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'].find(f => has(root, f));
   if (compose) {
     const ports = composePorts(read(path.join(root, compose)), env);
-    plans.push({ id: 'compose', label: 'Docker Compose', needs: 'docker', domains: projectDomains(root), parts: [{ label: 'docker compose', cmd: `docker compose -f ${compose} up --build`, cwd: root, ports: [...new Set(ports.map(p => p.port))] }] });
+    plans.push({ id: 'compose', label: 'Docker Compose', needs: 'docker', domains: projectDomains(root), parts: [{ label: 'docker compose', cmd: `docker compose -f ${compose} up --build`, cwd: root, ports: [...new Set(ports.map(p => p.port))], names: Object.fromEntries(ports.map(p => [p.port, p.service])) }] });
   } else if (has(root, 'Dockerfile')) {
     const port = Number(/^\s*EXPOSE\s+(\d+)/mi.exec(read(path.join(root, 'Dockerfile')))?.[1]) || 0, tag = `jc-${path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
     plans.push({ id: 'docker', label: 'Docker', needs: 'docker', parts: [{ label: 'docker', cmd: `docker build -t ${tag} . && docker run --rm ${port ? `-p ${port}:${port} ` : ''}${tag}`, cwd: root, ports: port ? [port] : [] }] });
