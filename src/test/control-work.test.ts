@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { EventEmitter } from 'events';
+import { spawn } from 'child_process';
 import { ControlService } from '../control-service';
 import { uid } from '../control-store';
 import { AgentSession } from '../control-runtime';
@@ -151,6 +152,36 @@ test('run app starts the dev script, shows the printed link and stops', async ()
     await cmd(s, 'app.start', id);
     await waitFor(() => s.work.apps.get(id)?.state === 'failed');
   } finally { await s.close(); f.clean(); }
+});
+
+test('run app names what holds a busy port; only an old copy from this project can be stopped, with one click', { skip: process.platform === 'win32' }, async () => {
+  const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps), other = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-other-'));
+  const serve = (port: number) => `require('http').createServer((q,r)=>r.end('ok')).listen(${port},'127.0.0.1',()=>console.log('Local: http://localhost:${port}/'))`;
+  const old = spawn(process.execPath, ['-e', serve(5391)], { cwd: f.root, stdio: 'ignore' });
+  const stranger = spawn(process.execPath, ['-e', serve(5392)], { cwd: other, stdio: 'ignore' });
+  try {
+    fs.writeFileSync(path.join(f.root, 'server.js'), serve(5391));
+    fs.writeFileSync(path.join(f.root, 'package.json'), JSON.stringify({ scripts: { dev: 'node server.js' } }));
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId;
+    await new Promise(r => setTimeout(r, 500));
+    await cmd(s, 'app.start', id);
+    await waitFor(() => !!s.work.apps.get(id)?.busy);
+    const busy = s.work.apps.get(id)!.busy!;
+    assert.equal(s.work.apps.get(id)!.state, 'failed');
+    assert.deepEqual([busy.port, busy.pid, busy.mine], [5391, old.pid, true]);
+    assert.match(busy.cmd, /node/);
+    await cmd(s, 'app.free', id);
+    await waitFor(() => s.work.apps.get(id)?.state === 'running');
+    assert.notEqual(old.exitCode ?? old.signalCode, null, 'the old copy was stopped');
+    await cmd(s, 'app.stop', id);
+    // Something from elsewhere on the port: it is named, never stopped.
+    fs.writeFileSync(path.join(f.root, 'server.js'), serve(5392));
+    await cmd(s, 'app.start', id);
+    await waitFor(() => !!s.work.apps.get(id)?.busy);
+    assert.deepEqual([s.work.apps.get(id)!.busy!.pid, s.work.apps.get(id)!.busy!.mine], [stranger.pid, false]);
+    await assert.rejects(cmd(s, 'app.free', id), /not from this project/);
+    assert.equal(stranger.exitCode, null, 'the other program keeps running');
+  } finally { old.kill('SIGKILL'); stranger.kill('SIGKILL'); await s.close(); f.clean(); fs.rmSync(other, { recursive: true, force: true }); }
 });
 
 test('permission per chat: read only never edits, allow everything lets any command run, ask keeps the short list', async () => {

@@ -135,6 +135,7 @@ export class ControlService {
     }
     if (c.type === 'app.start') { this.work.startApp(p, typeof v.plan === 'string' ? v.plan : undefined); return; }
     if (c.type === 'app.stop') { this.work.stopApp(p.id); return; }
+    if (c.type === 'app.free') { await this.work.freeApp(p); return; }
     if (c.type === 'project.remove') {
       if (this.work.live.has(`${p.id}:talk`)) throw new Error('Wait for Claude to finish first.');
       this.work.stopApp(p.id); this.store.data.projects = this.store.data.projects.filter(x => x.id !== p.id); this.store.save(); return;

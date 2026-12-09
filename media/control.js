@@ -12,7 +12,19 @@
   /* ---------- data helpers ---------- */
   const P = id => state.projects.find(p => p.id === id);
   const liveOf = key => state.work.live.find(x => x.id === key);
-  const block = (text, kind) => { const m = new RegExp('```justcode-' + kind + '\\s*([\\s\\S]*?)```').exec(text || ''); try { const v = JSON.parse(m?.[1] ?? 'null'); return Array.isArray(v) && v.length ? v : null; } catch { return null; } };
+  // Plain `choices` blocks (a question line, then "* option" lines) are what some user skills make Claude write;
+  // they become the same answer buttons, with a "(Recommended)" option first and picked.
+  const choices = text => {
+    const m = /```choices[^\n]*\n([\s\S]*?)```/.exec(text || ''); if (!m) return null; const qs = [];
+    for (const raw of m[1].split('\n')) {
+      const l = raw.trim(); if (!l) continue;
+      const o = /^(?:[-*+]|\d+[.)])\s+(.*)$/.exec(l);
+      if (o) { if (!qs.length) qs.push({ q: 'Pick one', options: [] }); qs[qs.length - 1].options.push(o[1]); } else qs.push({ q: l, options: [] });
+    }
+    const ok = qs.filter(q => q.options.length).map(q => { const r = q.options.findIndex(x => /\((recommended|suggested)\)/i.test(x)); if (r > 0) q.options.unshift(...q.options.splice(r, 1)); return q; });
+    return ok.length ? ok : null;
+  };
+  const block = (text, kind) => { const m = new RegExp('```justcode-' + kind + '\\s*([\\s\\S]*?)```').exec(text || ''); try { const v = JSON.parse(m?.[1] ?? 'null'); if (Array.isArray(v) && v.length) return v; } catch { /* not JSON */ } return kind === 'ask' ? choices(text) : null; };
   const lastMsg = t => t.messages[t.messages.length - 1];
   const pendingBlock = t => { const m = lastMsg(t); return m?.role === 'assistant' ? (block(m.text, 'ask') ? 'ask' : block(m.text, 'plan') ? 'plan' : '') : ''; };
   const ready = p => p.jobs.filter(j => j.state === 'ready');
@@ -26,6 +38,7 @@
     if (pend) return ['need', pend === 'ask' ? 'Question for you' : 'Plan ready: press Start'];
     if (r) return ['need', `${r} change${r > 1 ? 's' : ''} to approve`];
     if (last?.role === 'error') return ['bad', 'Something went wrong'];
+    if (app?.state === 'failed' && app.busy?.service && app.busy.mine) return ['run', 'App runs in the background'];
     if (app?.state === 'failed') return ['bad', 'App did not start'];
     if (app?.state === 'running') return ['run', 'App running'];
     return ['', 'Idle'];
@@ -69,7 +82,7 @@
     .replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
   const cells = l => l.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => c.trim());
   function format(text) {
-    const lines = String(text || '').replace(/```justcode-(ask|plan)[\s\S]*?```/g, '').replace(/\r/g, '').split('\n'), out = [];
+    const lines = String(text || '').replace(/```(?:justcode-(?:ask|plan)|choices)[\s\S]*?```/g, '').replace(/\r/g, '').split('\n'), out = [];
     for (let i = 0; i < lines.length;) {
       const l = lines[i];
       if (/^\s*```/.test(l)) { const body = []; i++; while (i < lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i++]); i++; out.push(`<pre><code>${esc(body.join('\n'))}</code></pre>`); continue; }
@@ -205,6 +218,10 @@
     else if (st === 'running') body = `<div class="card"><div class="row between wrapf"><div class="row"><span class="dot run"></span><b>Running</b><span class="sm muted mono">${esc(a.cmd)}</span></div><div class="row">${btn('Restart', 'app-restart', `data-p="${p.id}"`)}${btn('Stop', 'app-stop', `data-p="${p.id}"`)}</div></div>
       ${a.waiting?.length ? `<div class="banner flag"><div class="grow"><b>Not answering yet: ${a.waiting.map(w => `${esc(w.name)} (port ${w.port})`).join(', ')}</b><span class="sm">${a.waiting.some(w => w.port === 443 || w.port === 80) && a.domains?.length ? `Your domains (${a.domains.slice(0, 3).map(esc).join(', ')}) open here once it answers. ` : ''}If it stays like this, the port may have been busy when the app started: press Restart.</span></div></div>` : ''}
       ${[...a.urls].sort((x, y) => Number(/\/\/localhost[:/]/.test(x.url)) - Number(/\/\/localhost[:/]/.test(y.url)) || (Number(new URL(x.url).port) || 0) - (Number(new URL(y.url).port) || 0)).map(u => `<div class="linkrow"><div class="col grow"><span class="sm muted">${esc(u.label)}</span><span class="u">${esc(u.url)}</span></div>${btn('Copy', 'copy', `data-text="${esc(u.url)}"`)}${isPhone ? '' : btn('Side by side', 'split', `data-url="${esc(u.url)}"`)}<a class="btn p" href="${esc(u.url)}" target="_blank" rel="noopener noreferrer">Open</a></div>`).join('')}</div>`;
+    else if (a.busy) { const b = a.busy, url = `http://localhost:${b.port}/`, what = `<span class="mono">${esc(b.cmd.slice(0, 90))}</span>, process ${b.pid}`;
+      body = b.service && b.mine
+        ? `<div class="banner flag"><div class="grow"><b>This app already runs in the background</b><span class="sm">Your computer keeps it running on port ${b.port} (service <span class="mono">${esc(b.service)}</span>), so there is nothing to start. Use that one.</span></div><a class="btn p" href="${url}" target="_blank" rel="noopener noreferrer">Open</a>${phone() ? '' : btn('Side by side', 'split', `data-url="${url}"`)}</div>`
+        : `<div class="banner bad"><div class="grow"><b>Port ${b.port} is already in use</b><span class="sm">${b.service ? `A background service holds it (${what}, service <span class="mono">${esc(b.service)}</span>). The system starts it again if stopped: turn that service off, then try again.` : b.mine ? `An old copy of this app is still running (${what}).` : `Another program holds it (${what}). It is not from this project, so JustCode leaves it alone: close it yourself, then try again.`}</span></div>${b.mine && !b.service ? btn('Stop old copy and start', 'app-free', `data-p="${p.id}"`, 'p') : ''}${btn('Try again', 'app-start', `data-p="${p.id}" data-plan="${esc(a.plan)}"`)}</div>`; }
     else body = `<div class="banner bad"><div class="grow"><b>The app didn't start</b><span class="sm">Read the last lines below, or let Claude fix it.</span></div>${btn('Ask Claude to fix', 'say', `data-scope="${p.id}" data-goto="1" data-text="${esc('The app did not start. Fix it. Last output:\n' + a.lines.slice(-12).join('\n'))}"`, 'p')}${btn('Try again', 'app-start', `data-p="${p.id}"`)}</div>`;
     return `<div class="phead">${backBtn('chat', p.id)}<div class="col grow"><h2>Run app</h2><span class="sm muted">${esc(p.name)} · starts in ${esc(p.root)}</span></div>${btn('Back to chat', 'go', `data-v="chat" data-p="${p.id}"`, 'g hide-m')}</div>
       <div class="page"><div class="wrap">${body}${a?.lines.length ? `<div class="card"><h3>Last lines</h3><div class="term">${esc(a.lines.join('\n'))}</div></div>` : ''}</div></div>`;
@@ -343,6 +360,7 @@
       if (act === 'restore') { await command('job.restore', { jobId: d.job }, d.p); return; }
       if (act === 'app-start') { await command('app.start', { plan: d.plan || undefined }, d.p); return; }
       if (act === 'plan') { drafts['plan-' + d.p] = d.plan; render(); return; }
+      if (act === 'app-free') { await command('app.free', {}, d.p); toast('Old copy stopped. Starting the app…'); return; }
       if (act === 'app-stop') { await command('app.stop', {}, d.p); return; }
       if (act === 'app-restart') { const plan = state.work.apps[d.p]?.plan; await command('app.stop', {}, d.p); await new Promise(r => setTimeout(r, 1500)); await command('app.start', { plan }, d.p); return; }
       if (act === 'copy') { await navigator.clipboard.writeText(d.text); toast('Link copied.'); return; }

@@ -24,7 +24,7 @@ const SMALL_BIG = [
   'Small (clear, a few files): do it now, run the relevant tests if the project has them, then reply with one to three sentences on what changed.',
   'Big or unclear: do not edit files yet. If a product decision is missing, reply with at most 3 questions as a fenced ```justcode-ask JSON array of {"q":"...","options":["suggested answer (suggested)","other answer"]}. If nothing is unclear, reply with a short plan as a fenced ```justcode-plan JSON array of step strings and wait for the user to say Start.',
   'Questions about the code need no edits. Never commit, switch branches, push or deploy: JustCode handles Git. Do not claim tests passed without running them.',
-  'Never start, stop or restart the app, dev servers, Docker or other processes: the user does that with Run app in JustCode, from the real project folder. If the app needs running, tell them to press Run app.',
+  'Never start, stop or restart the app, dev servers, Docker or other processes: the user does that with Run app in JustCode, from the real project folder. If the app needs running, tell them to press Run app. If its port is busy, tell them to open Run app: it names what holds the port, stops an old copy with one click, or opens the copy a background service keeps running.',
   'Quick requests are made right in the user\'s project folder; big jobs run in their own branch folder. Local settings files (.env and similar) are the user\'s real ones: use them, never edit them.',
 ].join('\n');
 
@@ -68,7 +68,37 @@ const MAIN = 'You are the JustCode main chat. You see a status summary of all th
 
 export interface AppRun { plan: string; cmd: string; state: 'starting' | 'running' | 'stopped' | 'failed'; lines: string[]; urls: { label: string; url: string }[]; started: number; procs: ChildProcess[]
   // Ports the project says it serves on that have not given a web answer yet (shown, so a missing link is explained).
-  waiting: { port: number; name: string }[]; domains?: string[] }
+  waiting: { port: number; name: string }[]; domains?: string[]
+  // After a failed start: what holds the app's port. `mine` means it runs from this project's folder (an old copy).
+  busy?: PortHolder }
+// `service` names a background service (launchd, systemd) that keeps the program running: stopping it is pointless,
+// the system starts it again, and the app is already there to use.
+export interface PortHolder { port: number; pid: number; cmd: string; mine: boolean; service?: string }
+async function serviceOf(pid: number) {
+  if (process.platform === 'darwin') return (await exec('launchctl', ['list'])).split('\n').map(l => l.split('\t')).find(c => c[0] === String(pid))?.[2];
+  try { return /\/([^/\s]+\.service)\s*$/m.exec(fs.readFileSync(`/proc/${pid}/cgroup`, 'utf8'))?.[1]; } catch { return undefined; }
+}
+
+const exec = (bin: string, args: string[]) => new Promise<string>(resolve => execFile(bin, args, { timeout: 4000 }, (_e, out) => resolve(String(out ?? ''))));
+const real = (p: string) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+// The process listening on a port, with its command and whether it was started from inside `root`.
+export async function portHolder(port: number, root: string): Promise<PortHolder | undefined> {
+  if (process.platform === 'win32') return undefined;
+  const pid = Number((await exec('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'])).split('\n').find(Boolean));
+  if (!pid) return undefined;
+  const cmd = (await exec('ps', ['-o', 'command=', '-p', String(pid)])).trim().slice(0, 300);
+  const cwd = /^n(.+)$/m.exec(await exec('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn']))?.[1];
+  const r = real(root), inside = (p?: string) => !!p && (real(p) === r || real(p).startsWith(r + path.sep));
+  const service = await serviceOf(pid);
+  return { port, pid, cmd, mine: inside(cwd) || cmd.split(/\s+/).some(a => a.startsWith('/') && inside(a)), ...(service ? { service } : {}) };
+}
+// Ports a failed start complains about ("EADDRINUSE ... :4420", "port: 4420", "Bind for 0.0.0.0:80 failed: port is already allocated").
+export function busyPorts(lines: string[]) {
+  const text = lines.join('\n'); if (!/EADDRINUSE|address already in use|already allocated|port is already in use|in use by another/i.test(text)) return [];
+  const out = new Set<number>();
+  for (const m of text.matchAll(/(?:EADDRINUSE|already in use|Bind for)[^\n]*?:(\d{2,5})\b|\bport:?\s+(\d{2,5})\b|\bport (\d{2,5}) is (?:already )?in use/gi)) out.add(Number(m[1] ?? m[2] ?? m[3]));
+  return [...out].filter(n => n > 0 && n < 65536);
+}
 // Names that resolve to this computer (for example through /etc/hosts).
 export async function localDomains(names: string[]) {
   const out: string[] = [];
@@ -129,7 +159,7 @@ export class ControlWork {
   view() {
     return {
       live: [...this.live].map(([id, s]) => ({ id, steps: s.steps.filter(x => x.kind === 'say' || x.kind === 'tool').slice(-6).map(x => x.text), asks: [...s.asks.values()] })),
-      apps: Object.fromEntries([...this.apps].map(([id, a]) => [id, { plan: a.plan, cmd: a.cmd, state: a.state, waiting: a.waiting, domains: a.domains, lines: a.lines.slice(-12), urls: a.urls, started: a.started }])),
+      apps: Object.fromEntries([...this.apps].map(([id, a]) => [id, { plan: a.plan, cmd: a.cmd, state: a.state, waiting: a.waiting, busy: a.busy, domains: a.domains, lines: a.lines.slice(-12), urls: a.urls, started: a.started }])),
     };
   }
   answer(key: string, a: Answer) { if (!this.live.get(key)?.answer(a)) throw new Error('This question has expired.'); }
@@ -364,7 +394,8 @@ export class ControlWork {
         if (run.state === 'stopped') return;
         // One part stopping takes the others down: a half-running app only confuses.
         run.lines.push(`${many ? `[${part.label}] ` : ''}stopped (exit code ${code ?? 'signal'})`);
-        run.state = code === 0 && run.urls.length ? 'stopped' : 'failed'; this.killAll(run); this.emit();
+        const was = run.state; run.state = code === 0 && run.urls.length ? 'stopped' : 'failed'; this.killAll(run); this.emit();
+        if (run.state === 'failed' && was !== 'failed') void this.findBusy(p, run, plan.parts.flatMap(x => x.ports));
       });
     }
     // Apps that print no link (Docker, Django) still get one when their expected port gives a real web answer.
@@ -399,6 +430,27 @@ export class ControlWork {
   stopApp(id: string) {
     const run = this.apps.get(id); if (!run) return;
     run.state = 'stopped'; this.killAll(run); this.emit();
+  }
+  // A start that failed on a busy port: name what holds it, so the page can offer to stop an old copy.
+  private async findBusy(p: ControlProject, run: AppRun, expected: number[]) {
+    const said = busyPorts(run.lines); if (!said.length && !run.lines.some(l => /in use|already allocated/i.test(l))) return;
+    for (const port of said.length ? said : expected) {
+      const h = await portHolder(port, p.root);
+      if (h && this.apps.get(p.id) === run) { run.busy = h; this.emit(); return; }
+    }
+  }
+  // Stops the old copy that holds the port (only one started from this project's folder), then starts the app again.
+  async freeApp(p: ControlProject) {
+    const run = this.apps.get(p.id), b = run?.busy; if (!run || !b) throw new Error('Nothing is holding the app’s port.');
+    const now = await portHolder(b.port, p.root);
+    if (!now) { run.busy = undefined; this.startApp(p, run.plan); return; }
+    if (now.service) { run.busy = now; this.emit(); throw new Error(`Port ${b.port} is held by the background service ${now.service}, which the system starts again when stopped. Open the app that is already running instead.`); }
+    if (!now.mine || now.pid !== b.pid) { run.busy = now; this.emit(); throw new Error(`Port ${b.port} is held by a program that is not from this project (${now.cmd.slice(0, 80)}). JustCode will not stop it.`); }
+    const kill = (sig: NodeJS.Signals) => { try { process.kill(now.pid, sig); } catch { /* gone */ } };
+    kill('SIGTERM');
+    for (let i = 0; i < 40 && await portHolder(b.port, p.root); i++) { if (i === 20) kill('SIGKILL'); await new Promise(r => setTimeout(r, 200)); }
+    if (await portHolder(b.port, p.root)) throw new Error(`The old copy (process ${now.pid}) did not stop.`);
+    run.busy = undefined; this.startApp(p, run.plan);
   }
 
   // Branches of discarded or added jobs are kept 7 days, then deleted.
