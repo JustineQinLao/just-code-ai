@@ -3,7 +3,8 @@ import * as path from 'path';
 import * as http from 'http';
 import * as https from 'https';
 import * as dns from 'dns';
-import { spawn, ChildProcess } from 'child_process';
+import * as os from 'os';
+import { spawn, execFile, ChildProcess } from 'child_process';
 import { runPlans } from './control-run';
 import { Session, SessionOptions, TurnEnd, Answer } from './session';
 import { claudeBin, claudeEnv, sessionExists } from './claude';
@@ -23,7 +24,43 @@ const SMALL_BIG = [
   'Small (clear, a few files): do it now, run the relevant tests if the project has them, then reply with one to three sentences on what changed.',
   'Big or unclear: do not edit files yet. If a product decision is missing, reply with at most 3 questions as a fenced ```justcode-ask JSON array of {"q":"...","options":["suggested answer (suggested)","other answer"]}. If nothing is unclear, reply with a short plan as a fenced ```justcode-plan JSON array of step strings and wait for the user to say Start.',
   'Questions about the code need no edits. Never commit, switch branches, push or deploy: JustCode handles Git. Do not claim tests passed without running them.',
+  'Never start, stop or restart the app, dev servers, Docker or other processes: the user does that with Run app in JustCode, from the real project folder. If the app needs running, tell them to press Run app.',
+  'Quick requests are made right in the user\'s project folder; big jobs run in their own branch folder. Local settings files (.env and similar) are the user\'s real ones: use them, never edit them.',
 ].join('\n');
+
+// Chat sessions may not start or stop apps and processes: that is Run app's job, and from the safe copy it would
+// run without the real settings or hit other projects (another project's containers holding a port).
+const PROCESS = /\b(?:docker(?:-compose)?|podman)\b(?:\s+compose)?(?:\s+-[^\s]+(?:\s+[^-\s][^\s]*)?)*\s+(?:up|run|start|stop|restart|down|kill|rm|rmi|prune|pause|unpause|exec|create)\b|\b(?:pkill|killall)\b|(?:^|[;&|]\s*|\bxargs\s+)kill\b|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|preview)\b|\bng\s+serve\b|\bmanage\.py\s+runserver\b|\buvicorn\b|\bflask\s+run\b|\brails\s+s(?:erver)?\b|\bartisan\s+serve\b|\bbrew\s+services\b|\blaunchctl\b|\bsystemctl\b/;
+export function chatGuard(root: string, cwd: string, readOnly: boolean): NonNullable<SessionOptions['guard']> {
+  const base = controlGuard(root, cwd, readOnly);
+  return (tool, input) => {
+    if (tool === 'Bash' && PROCESS.test(String(input.command ?? ''))) return 'Starting or stopping apps, servers, containers or processes is done with Run app in JustCode, from the real project folder. Tell the user to press Run app.';
+    return base(tool, input);
+  };
+}
+
+// Local settings Git leaves out (.env files) are linked from the real project into the safe copy, so tests and builds
+// use the user's existing settings: one file, always current, no second copy of secrets. Git ignores them, so they
+// never become part of a change; edits through the link are refused by the guard (the target is outside the copy).
+const SETTINGS = /^\.env(?:\..+)?$/;
+const SETTINGS_SKIP = new Set(['node_modules', '.git', '.justcode', 'dist', 'build', 'vendor', 'venv', '.venv', 'target']);
+export function linkSettings(root: string, wt: string) {
+  const walk = (rel: string, depth: number) => {
+    let entries: fs.Dirent[]; try { entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const r = path.join(rel, e.name);
+      if (e.isDirectory()) { if (depth < 3 && !SETTINGS_SKIP.has(e.name)) walk(r, depth + 1); continue; }
+      if (!e.isFile() || !SETTINGS.test(e.name) || /\.(example|sample|template|dist)$/.test(e.name)) continue;
+      const dest = path.join(wt, r), src = path.join(root, r);
+      let link: string | undefined; try { link = fs.readlinkSync(dest); } catch { /* not a link */ }
+      if (link === src) continue;
+      // A tracked file is already in the safe copy at its committed version; only fill in what Git left out.
+      if (!link && fs.existsSync(dest)) continue;
+      try { fs.mkdirSync(path.dirname(dest), { recursive: true }); if (link) fs.unlinkSync(dest); fs.symlinkSync(src, dest); } catch { /* skip */ }
+    }
+  };
+  walk('', 0);
+}
 const MAIN = 'You are the JustCode main chat. You see a status summary of all the user\'s projects and may read their files. You never edit anything. Answer in plain words, briefly; name the project for each point.';
 
 export interface AppRun { plan: string; cmd: string; state: 'starting' | 'running' | 'stopped' | 'failed'; lines: string[]; urls: { label: string; url: string }[]; started: number; procs: ChildProcess[] }
@@ -39,6 +76,39 @@ export async function localDomains(names: string[]) {
 export const onPath = (bin: string) => (process.env.PATH ?? '').split(path.delimiter).concat(['/usr/local/bin', '/opt/homebrew/bin']).some(d => d && fs.existsSync(path.join(d, bin)));
 const URL_RE = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|\d{1,3}(?:\.\d{1,3}){3}):\d{2,5}[^\s"'<>)]*/g;
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
+
+// The project folder as a Git tree (tracked and new files, minus ignored ones), written through a private index so
+// the user's own staging area is never touched.
+function gitEnv(index: string) { return { ...process.env, GIT_INDEX_FILE: index, GIT_OPTIONAL_LOCKS: '0' }; }
+const run = (cwd: string, args: string[], index: string) => new Promise<string>((resolve, reject) =>
+  execFile('git', args, { cwd, env: gitEnv(index), maxBuffer: 64 * 1024 * 1024 }, (e, out, err) => e ? reject(new Error(String(err || e.message).trim())) : resolve(out.trim())));
+async function withIndex<T>(fn: (index: string) => Promise<T>) {
+  const index = path.join(os.tmpdir(), `jc-index-${uid()}`);
+  try { return await fn(index); } finally { fs.rmSync(index, { force: true }); }
+}
+export const snapTree = (root: string) => withIndex(async ix => {
+  await run(root, ['read-tree', 'HEAD'], ix).catch(() => run(root, ['read-tree', '--empty'], ix));
+  await run(root, ['add', '-A'], ix);  // .justcode is in .git/info/exclude (g.exclude), so it never counts
+  return run(root, ['write-tree'], ix);
+});
+async function treeFiles(root: string, a: string, b: string) {
+  const out = await g.git(root, ['diff', '--numstat', '--no-renames', a, b]);
+  return out.split('\n').filter(Boolean).map(l => { const [add, del, ...f] = l.split('\t'); return { file: f.join('\t'), add: Number(add) || 0, del: Number(del) || 0 }; });
+}
+// Files whose content in tree `a` differs from tree `b`.
+async function blobDiff(root: string, a: string, b: string, files: string[]) {
+  if (!files.length) return [];
+  return (await g.git(root, ['diff', '--name-only', '--no-renames', a, b, '--', ...files])).split('\n').filter(Boolean);
+}
+// Make these files in the folder match tree `to`: write the ones it has, delete the ones it does not.
+async function writeTree(root: string, to: string, files: string[]) {
+  await withIndex(async ix => {
+    await run(root, ['read-tree', to], ix);
+    const present = new Set((await run(root, ['ls-files', '--', ...files], ix)).split('\n').filter(Boolean));
+    if (present.size) await run(root, ['checkout-index', '-f', '--', ...present], ix);
+    for (const f of files) if (!present.has(f)) fs.rmSync(path.join(root, f), { force: true });
+  });
+}
 
 export const lastBlock = (text: string, kind: 'ask' | 'plan') => {
   const m = new RegExp('```justcode-' + kind + '\\s*([\\s\\S]*?)```').exec(text);
@@ -108,6 +178,7 @@ export class ControlWork {
     } else await g.git(wt, ['checkout', '-q', '--detach', '-f', tip]);
     // Start every turn from the exact tip: setup side effects (a fresh lock file) or leftovers never ride along.
     await g.git(wt, ['reset', '-q', '--hard', tip]); await g.git(wt, ['clean', '-qfd']);
+    linkSettings(p.root, wt);
     return { wt, branch, tip };
   }
 
@@ -118,30 +189,51 @@ export class ControlWork {
     p.talk.messages.push({ id: uid(), role: 'user', text, at: Date.now() }); this.store.save();
     void this.run(p, text, big, key).catch(e => { p.talk.messages.push({ id: uid(), role: 'error', text: String(e.message), at: Date.now() }); this.store.event(p, `Chat: ${e.message}`); });
   }
+  // Small requests and questions: Claude works in the project folder itself, like Claude Code in a terminal. JustCode
+  // records the folder before and after (a Git tree written through a private index, so the user's staging area is
+  // untouched) to show the change and undo exactly those files. Big jobs, after a plan and Start, get their own
+  // worktree and branch and wait for Approve.
   private async run(p: ControlProject, text: string, big: boolean, key: string) {
-    const { wt, branch, tip } = await this.safeCopy(p);
-    // The guard (a PreToolUse hook) still blocks Git, .justcode and paths outside the safe copy in every mode.
     const mode = p.permission ?? 'ask', readOnly = mode === 'read';
-    const r = await this.turn(key, { cwd: wt, talk: p.talk, model: p.model, effort: p.effort, label: p.name, readOnly, anyCommand: mode === 'auto',
-      guard: controlGuard(p.root, wt, readOnly), append: readOnly ? `${SMALL_BIG}\nThis chat is read-only: answer and plan, never edit.` : SMALL_BIG,
-      prompt: big ? `${text}\n\nThe user approved the plan. Do the work now, run the tests, then summarise in plain words.` : text });
-    const msg = { id: uid(), role: 'assistant' as const, text: r.text || 'Done.', at: Date.now(), jobId: undefined as string | undefined };
-    if ((await g.git(wt, ['status', '--porcelain'])).trim()) {
-      // A "Start" message stands for the request that produced the plan.
-      const asked = big ? [...p.talk.messages].reverse().find(m => m.role === 'user' && m.text !== text)?.text ?? text : text;
-      const job: Job = { id: uid().slice(0, 8), request: asked.slice(0, 300), big, state: 'working', base: tip, target: branch, branch: '', created: Date.now(), updated: Date.now() };
-      job.branch = `jc/job-${job.id}`;
-      await g.git(wt, ['checkout', '-q', '-b', job.branch]);
-      await g.commitAll(wt, `${big ? 'feat' : 'fix'}: ${asked.split('\n')[0].slice(0, 120)}`, true);
-      job.head = await g.git(wt, ['rev-parse', 'HEAD']);
-      job.files = (await g.changes(wt, tip)).map(c => ({ file: c.file, add: c.add ?? 0, del: c.del ?? 0 }));
-      job.summary = r.text.slice(0, 2000);
-      const checks = C.checksFor(wt, p.checks);
-      if (checks.length) { job.checks = (await C.runChecks(checks, wt, claudeEnv(), 10 * 60_000)).results; }
-      job.state = 'ready'; p.jobs.push(job); p.jobs = p.jobs.slice(-50); msg.jobId = job.id;
-      await g.git(wt, ['checkout', '-q', '--detach', tip]);
-      const passed = !job.checks || job.checks.every(c => c.ok);
-      if (!big && passed) await this.apply(p, job).catch(e => { job.note = `Not added yet: ${e.message}`; });
+    const append = readOnly ? `${SMALL_BIG}\nThis chat is read-only: answer and plan, never edit.` : SMALL_BIG;
+    const msg = { id: uid(), role: 'assistant' as const, text: '', at: Date.now(), jobId: undefined as string | undefined };
+    if (!big) {
+      await g.exclude(p.root, false);
+      const branch = await g.currentBranch(p.root), before = await snapTree(p.root);
+      const r = await this.turn(key, { cwd: p.root, talk: p.talk, model: p.model, effort: p.effort, label: p.name, readOnly, anyCommand: mode === 'auto', guard: chatGuard(p.root, p.root, readOnly), append, prompt: text });
+      msg.text = r.text || 'Done.';
+      const after = await snapTree(p.root);
+      // JustCode's own files (some projects track .justcode/) are never part of Claude's change.
+      const files = after === before ? [] : (await treeFiles(p.root, before, after)).filter(f => !f.file.startsWith('.justcode/'));
+      if (files.length) {
+        const job: Job = { id: uid().slice(0, 8), request: text.slice(0, 300), big: false, direct: true, state: 'applied', base: before, head: after, target: branch, branch: '', created: Date.now(), updated: Date.now(), summary: r.text.slice(0, 2000) };
+        job.files = files;
+        const checks = C.checksFor(p.root, p.checks);
+        if (checks.length) job.checks = (await C.runChecks(checks, p.root, claudeEnv(), 10 * 60_000)).results;
+        p.jobs.push(job); p.jobs = p.jobs.slice(-50); msg.jobId = job.id;
+      }
+    } else {
+      const { wt, branch, tip } = await this.safeCopy(p);
+      // A fresh session for the job's worktree; it gets the recent messages, including the approved plan.
+      const talk = { messages: p.talk.messages } as Talk;
+      const r = await this.turn(key, { cwd: wt, talk, model: p.model, effort: p.effort, label: p.name, readOnly, anyCommand: mode === 'auto', guard: chatGuard(p.root, wt, readOnly), append,
+        prompt: `${text}\n\nThe user approved the plan. Do the work now, run the tests, then summarise in plain words.` });
+      msg.text = r.text || 'Done.';
+      if ((await g.git(wt, ['status', '--porcelain'])).trim()) {
+        // A "Start" message stands for the request that produced the plan.
+        const asked = [...p.talk.messages].reverse().find(m => m.role === 'user' && m.text !== text)?.text ?? text;
+        const job: Job = { id: uid().slice(0, 8), request: asked.slice(0, 300), big: true, state: 'working', base: tip, target: branch, branch: '', created: Date.now(), updated: Date.now() };
+        job.branch = `jc/job-${job.id}`;
+        await g.git(wt, ['checkout', '-q', '-b', job.branch]);
+        await g.commitAll(wt, `feat: ${asked.split('\n')[0].slice(0, 120)}`, true);
+        job.head = await g.git(wt, ['rev-parse', 'HEAD']);
+        job.files = (await g.changes(wt, tip)).map(c => ({ file: c.file, add: c.add ?? 0, del: c.del ?? 0 }));
+        job.summary = r.text.slice(0, 2000);
+        const checks = C.checksFor(wt, p.checks);
+        if (checks.length) job.checks = (await C.runChecks(checks, wt, claudeEnv(), 10 * 60_000)).results;
+        job.state = 'ready'; p.jobs.push(job); p.jobs = p.jobs.slice(-50); msg.jobId = job.id;
+        await g.git(wt, ['checkout', '-q', '--detach', tip]);
+      }
     }
     p.talk.messages.push(msg); p.talk.messages = p.talk.messages.slice(-400);
     this.store.event(p, msg.jobId ? `Claude changed ${p.jobs[p.jobs.length - 1].files?.length ?? 0} file(s)` : 'Claude replied');
@@ -160,7 +252,18 @@ export class ControlWork {
     job.applied = { from: before, to: await g.git(p.root, ['rev-parse', 'HEAD']) }; job.state = 'applied'; job.note = undefined; job.updated = Date.now();
     this.store.event(p, `Added: ${job.request.slice(0, 80)}`);
   }
+  // Put the job's files back to one side of the change, only if nobody changed them since.
+  private async swap(p: ControlProject, job: Job, from: string, to: string) {
+    const now = await snapTree(p.root), files = (job.files ?? []).map(f => f.file);
+    const changed = await blobDiff(p.root, now, from, files);
+    if (changed.length) throw new Error(`These files changed since, so nothing was touched: ${changed.slice(0, 5).join(', ')}. Ask Claude to undo it instead.`);
+    await writeTree(p.root, to, files);
+  }
   async undo(p: ControlProject, job: Job) {
+    if (job.direct) {
+      if (job.state !== 'applied') throw new Error('Nothing to undo.');
+      await this.swap(p, job, job.head!, job.base); job.state = 'undone'; job.updated = Date.now(); this.store.event(p, `Undone: ${job.request.slice(0, 80)}`); return;
+    }
     if (job.state === 'ready') { job.state = 'undone'; job.updated = Date.now(); this.store.event(p, `Discarded: ${job.request.slice(0, 80)}`); return; }
     if (job.state !== 'applied' || !job.applied) throw new Error('Nothing to undo.');
     if (await g.currentBranch(p.root) !== job.target) throw new Error(`Switch your project back to ${job.target} first.`);
@@ -168,7 +271,11 @@ export class ControlWork {
     catch { await g.git(p.root, ['revert', '--abort']).catch(() => ''); throw new Error('Later changes depend on this one, or you have unsaved edits in the same files. Nothing was changed.'); }
     job.state = 'undone'; job.reverted = true; job.updated = Date.now(); this.store.event(p, `Undone: ${job.request.slice(0, 80)}`);
   }
-  restore(p: ControlProject, job: Job) {
+  async restore(p: ControlProject, job: Job) {
+    if (job.direct) {
+      if (job.state !== 'undone') throw new Error('Only an undone change can be brought back.');
+      await this.swap(p, job, job.base, job.head!); job.state = 'applied'; job.updated = Date.now(); this.store.event(p, `Brought back: ${job.request.slice(0, 80)}`); return;
+    }
     if (job.state !== 'undone' || job.reverted) throw new Error('This change was already added and undone; ask Claude to redo it.');
     job.state = 'ready'; job.updated = Date.now(); this.store.event(p, `Brought back: ${job.request.slice(0, 80)}`);
   }

@@ -44,6 +44,16 @@ export class ControlService {
     const plans = fs.existsSync(p.root) ? runPlans(p.root).map(x => ({ id: x.id, label: x.label, needs: x.needs, ready: !x.needs || onPath(x.needs), cmd: x.parts.map(y => `${y.label}: ${y.cmd}`).join('\n') })) : [];
     this.planCache.set(p.id, { at: Date.now(), plans }); return plans;
   }
+  // Each project's current branch, refreshed in the background (snapshots are synchronous and frequent).
+  private branches = new Map<string, { at: number; name: string }>();
+  private branch(p: ControlProject) {
+    const hit = this.branches.get(p.id);
+    if (!hit || Date.now() - hit.at > 5000) {
+      this.branches.set(p.id, { at: Date.now(), name: hit?.name ?? '' });
+      if (fs.existsSync(p.root)) void g.currentBranch(p.root).then(name => { if (this.branches.get(p.id)?.name !== name) { this.branches.set(p.id, { at: Date.now(), name }); this.store.events.emit('change'); } }, () => undefined);
+    }
+    return hit?.name ?? '';
+  }
   snapshot() {
     return { revision: this.store.data.revision, sequence: this.store.data.sequence,
       projects: this.store.data.projects.map(p => ({ ...p, available: fs.existsSync(p.root),
@@ -119,7 +129,7 @@ export class ControlService {
       const job = p.jobs.find(j => j.id === v.jobId); if (!job) throw new Error('Unknown change.');
       if (c.type === 'job.approve') { await this.work.apply(p, job); return; }
       if (c.type === 'job.undo') { await this.work.undo(p, job); return; }
-      if (c.type === 'job.restore') { this.work.restore(p, job); this.store.save(); return; }
+      if (c.type === 'job.restore') { await this.work.restore(p, job); this.store.save(); return; }
       if (c.type === 'job.diff') return { text: await this.work.diff(p, job) };
     }
     if (c.type === 'app.start') { this.work.startApp(p, typeof v.plan === 'string' ? v.plan : undefined); return; }

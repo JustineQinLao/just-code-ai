@@ -9,7 +9,7 @@ import { uid } from '../control-store';
 import { AgentSession } from '../control-runtime';
 import { lastBlock } from '../control-work';
 import { runPlans, composePorts, projectDomains } from '../control-run';
-import { localDomains } from '../control-work';
+import { localDomains, chatGuard, linkSettings } from '../control-work';
 import { SessionOptions, Answer } from '../session';
 import * as g from '../git';
 
@@ -38,27 +38,35 @@ const deps = { makeSession: (o: SessionOptions) => new FakeSession(o), bin: () =
 const waitFor = async (ok: () => boolean, ms = 15000) => { const t = Date.now(); while (!ok()) { if (Date.now() - t > ms) throw new Error('Timed out'); await new Promise(r => setTimeout(r, 25)); } };
 const cmd = (s: ControlService, type: string, projectId?: string, payload: Record<string, unknown> = {}) => s.command({ commandId: uid(), type, projectId, payload });
 
-test('small request: Claude edits the safe copy, the change is added to the branch at once and Undo reverts it', async () => {
+test('quick request: Claude fixes it in the project folder itself (no copy, no branch, no commit); Undo puts exactly those files back', async () => {
   const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps);
   try {
-    // A dependency install in the new safe copy writes a lock file; it must not become part of the change.
-    fs.writeFileSync(path.join(f.root, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0' }));
-    await g.git(f.root, ['add', '.']); await g.git(f.root, ['commit', '-qm', 'package']);
     const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId, p = s.store.project(id);
     p.checks = 'node -e "process.exit(0)"';
-    const start = await g.git(f.root, ['rev-parse', 'HEAD']);
+    // The user's own unsaved work and staging area must survive Claude's change and its undo.
+    fs.writeFileSync(path.join(f.root, 'mine.txt'), 'my edit\n'); await g.git(f.root, ['add', 'mine.txt']);
+    const start = await g.git(f.root, ['rev-parse', 'HEAD']), staged = await g.git(f.root, ['diff', '--cached', '--name-only']);
     await cmd(s, 'talk.send', id, { text: 'please edit the readme' });
     await waitFor(() => p.talk.messages.some(m => m.role !== 'user'));
     const job = p.jobs[0];
     assert.equal(job?.state, 'applied', JSON.stringify(p.talk.messages.slice(-1)));
-    assert.ok(fs.existsSync(path.join(f.root, 'change.txt')), 'change is on the user branch');
-    assert.equal(await g.currentBranch(f.root), 'main');
-    assert.ok(job.checks?.every(c => c.ok));
+    assert.equal(job.direct, true);
+    assert.ok(fs.existsSync(path.join(f.root, 'change.txt')), 'changed right in the folder');
+    assert.equal(fs.existsSync(path.join(f.root, '.justcode', 'work')), false, 'no second copy of the project');
+    assert.equal(await g.git(f.root, ['rev-parse', 'HEAD']), start, 'nothing committed');
+    assert.equal(await g.git(f.root, ['diff', '--cached', '--name-only']), staged, 'staging area untouched');
     assert.deepEqual(job.files?.map(x => x.file), ['change.txt']);
+    assert.ok(job.checks?.every(c => c.ok));
+    assert.match(((await cmd(s, 'job.diff', id, { jobId: job.id })) as any).text, /change\.txt/);
     await cmd(s, 'job.undo', id, { jobId: job.id });
     assert.equal(job.state, 'undone');
-    assert.equal(fs.existsSync(path.join(f.root, 'change.txt')), false, 'undo puts the code back');
-    assert.notEqual(await g.git(f.root, ['rev-parse', 'HEAD']), start, 'undo is a new commit, history kept');
+    assert.equal(fs.existsSync(path.join(f.root, 'change.txt')), false, 'undo puts the folder back');
+    assert.equal(fs.readFileSync(path.join(f.root, 'mine.txt'), 'utf8'), 'my edit\n', 'your own edits stay');
+    await cmd(s, 'job.restore', id, { jobId: job.id });
+    assert.ok(fs.existsSync(path.join(f.root, 'change.txt')), 'bring it back');
+    fs.writeFileSync(path.join(f.root, 'change.txt'), 'edited by me later');
+    await assert.rejects(cmd(s, 'job.undo', id, { jobId: job.id }), /changed since/, 'undo never overwrites later edits');
+    assert.equal(fs.readFileSync(path.join(f.root, 'change.txt'), 'utf8'), 'edited by me later');
   } finally { await s.close(); f.clean(); }
 });
 
@@ -84,7 +92,7 @@ test('big request: plan first, then Start works in the safe copy and waits for A
   } finally { await s.close(); f.clean(); }
 });
 
-test('a failing check keeps a small change waiting instead of adding it; discard and bring back work', async () => {
+test('a failing check is shown on a quick change; it stays in the folder for Claude or you to fix', async () => {
   const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps);
   try {
     const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId, p = s.store.project(id);
@@ -92,9 +100,7 @@ test('a failing check keeps a small change waiting instead of adding it; discard
     await cmd(s, 'talk.send', id, { text: 'edit something' });
     await waitFor(() => p.talk.messages.length === 2);
     const job = p.jobs[0];
-    assert.equal(job.state, 'ready');
-    await cmd(s, 'job.undo', id, { jobId: job.id }); assert.equal(job.state, 'undone');
-    await cmd(s, 'job.restore', id, { jobId: job.id }); assert.equal(job.state, 'ready');
+    assert.equal(job.state, 'applied'); assert.equal(job.checks?.[0].ok, false);
   } finally { await s.close(); f.clean(); }
 });
 
@@ -214,4 +220,38 @@ test('run app finds the project domains and keeps only the ones that point at th
     assert.deepEqual(projectDomains(dir, path.join(dir, 'hosts')).sort(), ['admin.shop.test', 'api.shop.test', 'app.shop.test', 'demo.shop.test', 'shop.test']);
     assert.deepEqual(await localDomains(['example.invalid']), [], 'names that do not point here are dropped');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('chat cannot start or stop apps, containers or processes; reading and tests still work', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-guard-'));
+  try {
+    const guard = chatGuard(dir, dir, false);
+    for (const c of ['docker compose up -d', 'docker compose -f docker-compose.yml up --build', 'docker stop viajeapp-db-1', 'docker-compose down', 'podman run x', 'npm run dev', 'npm start', 'yarn dev', 'python manage.py runserver', 'pkill node', 'lsof -ti :80 | xargs kill', 'kill 1234', 'uvicorn main:app'])
+      assert.match(guard('Bash', { command: c }) ?? '', /Run app/, c);
+    for (const c of ['docker ps', 'docker compose logs backend', 'npm test', 'npm run test', 'python manage.py test', 'git status --short'])
+      assert.equal(guard('Bash', { command: c }), undefined, c);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a big job worktree links the real .env files instead of copying them, and never turns them into a change', async () => {
+  const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps);
+  try {
+    fs.writeFileSync(path.join(f.root, '.gitignore'), '.env\n'); fs.mkdirSync(path.join(f.root, 'backend'));
+    fs.writeFileSync(path.join(f.root, 'backend', '.env.example'), 'A=\n');
+    await g.git(f.root, ['add', '.']); await g.git(f.root, ['commit', '-qm', 'ignore env']);
+    fs.writeFileSync(path.join(f.root, '.env'), 'SECRET=1\n'); fs.writeFileSync(path.join(f.root, 'backend', '.env'), 'DB=x\n');
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId, p = s.store.project(id);
+    p.checks = 'node -e "process.exit(0)"';
+    await cmd(s, 'talk.send', id, { text: 'Start. edit (big)', big: true });
+    await waitFor(() => p.talk.messages.length === 2);
+    const wt = path.join(p.root, '.justcode', 'work');
+    assert.equal(fs.readlinkSync(path.join(wt, '.env')), path.join(p.root, '.env'));
+    assert.equal(fs.readFileSync(path.join(wt, 'backend', '.env'), 'utf8'), 'DB=x\n', 'linked, so it reads the real file');
+    assert.equal(fs.lstatSync(path.join(wt, 'backend', '.env.example')).isSymbolicLink(), false, 'tracked files stay as committed');
+    assert.deepEqual(p.jobs[0].files?.map(x => x.file), ['change.txt']);
+    fs.writeFileSync(path.join(f.root, '.env'), 'SECRET=2\n');
+    assert.equal(fs.readFileSync(path.join(wt, '.env'), 'utf8'), 'SECRET=2\n', 'always current');
+    assert.match(chatGuard(p.root, wt, false)('Write', { file_path: path.join(wt, '.env'), content: 'x' }) ?? '', /outside|may not be changed/, 'edits through the link are refused');
+    linkSettings(p.root, wt);
+  } finally { await s.close(); f.clean(); }
 });

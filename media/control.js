@@ -64,8 +64,8 @@
     .replace(/```[\w-]*\n?([\s\S]*?)```/g, '<pre>$1</pre>').replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
   const filesTag = j => { const f = j.files || [], a = f.reduce((n, x) => n + x.add, 0), d = f.reduce((n, x) => n + x.del, 0); return `<span class="tag">${f.length} file${f.length === 1 ? '' : 's'} · +${a} −${d}</span>`; };
   function jobLine(p, j) {
-    const st = j.state === 'applied' ? chip('ok', 'Added to your code') : j.state === 'undone' ? chip('', 'Undone') : !passed(j) ? chip('bad', 'Tests failed') : chip('flag', 'Waiting for your OK');
-    const tests = j.checks ? (passed(j) ? chip('ok', `Tests pass (${j.checks.length})`) : '') : '';
+    const st = j.state === 'applied' ? chip('ok', j.direct ? 'Changed in your folder' : `Added to ${j.target}`) : j.state === 'undone' ? chip('', 'Undone') : !passed(j) ? chip('bad', 'Tests failed') : chip('flag', 'Waiting for your OK');
+    const tests = j.checks ? (passed(j) ? chip('ok', `Tests pass (${j.checks.length})`) : j.state !== 'ready' ? chip('bad', 'Tests failed') : '') : '';
     const acts = j.state === 'ready' ? btn('Approve', 'approve', `data-p="${p.id}" data-job="${j.id}"`, 'p') + btn('Undo', 'undo', `data-p="${p.id}" data-job="${j.id}"`, 'g')
       : j.state === 'applied' ? `<button type="button" class="lnk" data-act="undo" data-p="${p.id}" data-job="${j.id}">Undo</button>`
       : !j.reverted ? `<button type="button" class="lnk" data-act="restore" data-p="${p.id}" data-job="${j.id}">Bring it back</button>` : '';
@@ -106,12 +106,13 @@
     const cur = p.permission || 'ask', m = PERM[cur];
     return `<span class="popwrap"><button type="button" class="btn g icon ${cur !== 'ask' ? 'hot' : ''}" data-act="perm-menu" data-p="${p.id}" aria-haspopup="menu" aria-expanded="${menu === p.id}" aria-label="Permissions: ${m.t}" title="Permissions: ${m.t}">${m.icon}</button>${menu === p.id ? `<div class="popover" role="menu" aria-label="Permissions for this chat"><b class="sm">What may Claude do here?</b>${Object.entries(PERM).map(([k, x]) => `<button type="button" class="popt ${k === cur ? 'on' : ''}" role="menuitemradio" aria-checked="${k === cur}" data-act="perm" data-p="${p.id}" data-mode="${k}">${x.icon}<span class="grow"><b>${x.t}</b><span class="sm muted">${x.d}</span></span></button>`).join('')}</div>` : ''}</span>`;
   }
+  const branchTag = p => p.branch ? `<span class="tag branch" title="Current branch: quick changes land here">⎇ ${esc(p.branch)}</span>` : '';
   const backBtn = (v = 'list', p = '') => `<button type="button" class="btn g back" data-act="go" data-v="${v}" data-p="${p}" aria-label="Back">‹</button>`;
 
   /* ---------- views ---------- */
   function viewChat(p) {
     const app = state.work.apps[p.id], r = ready(p).length;
-    return `<div class="phead">${backBtn()}<div class="col grow"><h2>${esc(p.name)}</h2><span class="sm muted mono hide-m">${esc(p.root)}</span></div>
+    return `<div class="phead">${backBtn()}<div class="col grow"><h2>${esc(p.name)}</h2><span class="row sm muted">${branchTag(p)}<span class="mono hide-m ell">${esc(p.root)}</span></span></div>
       ${btn(`▶<span class="hide-m">${app?.state === 'running' ? ' App running' : ' Run app'}</span>`, 'go', `data-v="run" data-p="${p.id}" aria-label="${app?.state === 'running' ? 'App running' : 'Run app'}"`)}
       ${p.jobs.length ? btn(`Changes${r ? ` <span class="cnt">${r}</span>` : ''}`, 'go', `data-v="changes" data-p="${p.id}"`) : ''}
       ${permButton(p)}<button type="button" class="btn g" data-act="settings" data-p="${p.id}" aria-label="Project settings">⋯</button></div>
@@ -140,14 +141,15 @@
   }
   function viewChanges(p, jobId) {
     const j = p.jobs.find(x => x.id === jobId);
-    const head = `<div class="phead">${backBtn('chat', p.id)}<div class="col grow"><h2>${j ? esc(j.request.split('\n')[0].slice(0, 90)) : 'Changes'}</h2><span class="sm muted">${esc(p.name)}</span></div>${btn('Back to chat', 'go', `data-v="chat" data-p="${p.id}"`, 'g hide-m')}</div>`;
+    const where = !j ? branchTag(p) : j.direct ? `<span class="tag branch">⎇ ${esc(j.target)}</span><span>made in your folder · not committed</span>` : `<span class="tag branch">⎇ ${esc(j.branch)}</span><span>${j.state === 'applied' ? 'added to' : 'goes into'} ⎇ ${esc(j.target)} when you approve</span>`;
+    const head = `<div class="phead">${backBtn('chat', p.id)}<div class="col grow"><h2>${j ? esc(j.request.split('\n')[0].slice(0, 90)) : 'Changes'}</h2><span class="row wrapf sm muted">${esc(p.name)} ${where}</span></div>${btn('Back to chat', 'go', `data-v="chat" data-p="${p.id}"`, 'g hide-m')}</div>`;
     if (!j) {
       const list = [...p.jobs].reverse();
       return `${head}<div class="page"><div class="wrap">${list.map(x => `<div class="card"><div class="row between wrapf"><b>${esc(x.request.split('\n')[0].slice(0, 100))}</b><span class="sm muted">${new Date(x.created).toLocaleString()}</span></div>${jobLine(p, x)}</div>`).join('') || '<div class="card empty"><h2>No changes yet</h2></div>'}</div></div>`;
     }
     if (diffs[j.id] === undefined) { diffs[j.id] = null; command('job.diff', { jobId: j.id }, p.id).then(r => { diffs[j.id] = r.text; render(); }, e => { diffs[j.id] = ''; toast(e.message); }); }
-    const top = j.state === 'applied' ? `<div class="banner ok"><div class="grow"><b>Added to your code</b><span class="sm">On ${esc(j.target)}.</span></div>${btn('Undo', 'undo', `data-p="${p.id}" data-job="${j.id}"`)}</div>`
-      : j.state === 'undone' ? `<div class="banner flag"><div class="grow"><b>Undone. Your code is as it was.</b><span class="sm">The work is kept 7 days.</span></div>${!j.reverted ? btn('Bring it back', 'restore', `data-p="${p.id}" data-job="${j.id}"`) : ''}</div>`
+    const top = j.state === 'applied' ? `<div class="banner ok"><div class="grow"><b>${j.direct ? 'Changed in your project folder' : `Added to ${esc(j.target)}`}</b><span class="sm">${j.direct ? 'Not committed: commit it when you are happy, like your own edits.' : 'Committed on your branch.'}</span></div>${btn('Undo', 'undo', `data-p="${p.id}" data-job="${j.id}"`)}</div>`
+      : j.state === 'undone' ? `<div class="banner flag"><div class="grow"><b>Undone. Your code is as it was.</b><span class="sm">${j.direct ? 'Only these files were put back; your other edits stay.' : 'The work is kept 7 days.'}</span></div>${!j.reverted ? btn('Bring it back', 'restore', `data-p="${p.id}" data-job="${j.id}"`) : ''}</div>`
       : `<div class="row wrapf">${btn('Approve', 'approve', `data-p="${p.id}" data-job="${j.id}"`, 'p')}${btn('Undo', 'undo', `data-p="${p.id}" data-job="${j.id}"`)}${btn('Ask for a change', 'go', `data-v="chat" data-p="${p.id}"`, 'g')}</div>${!passed(j) ? '<div class="banner bad"><b>Tests failed on this change.</b><span class="sm">Approve only if you are sure, or ask Claude to fix it.</span></div>' : ''}`;
     const diff = diffs[j.id] == null ? '<p class="muted">Loading…</p>' : `<div class="diff">${diffs[j.id].split('\n').map(l => `<div class="${/^\+\+\+|^---|^diff |^@@/.test(l) ? 'h' : l[0] === '+' ? 'a' : l[0] === '-' ? 'd' : ''}">${esc(l) || ' '}</div>`).join('')}</div>`;
     return `${head}<div class="page"><div class="wrap">${top}

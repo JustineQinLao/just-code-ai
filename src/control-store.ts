@@ -33,6 +33,8 @@ export interface TalkMessage { id: string; role: 'user' | 'assistant' | 'error';
 export interface Talk { sessionId?: string; contextTokens?: number; messages: TalkMessage[] }
 export interface Job {
   id: string; request: string; big: boolean; state: 'working' | 'ready' | 'applied' | 'undone';
+  // direct: made in the project folder itself (base/head are folder trees, nothing is committed).
+  direct?: boolean;
   base: string; target: string; branch: string; head?: string; files?: { file: string; add: number; del: number }[];
   checks?: CheckResult[]; summary?: string; note?: string; applied?: { from: string; to: string }; reverted?: boolean; pruned?: boolean;
   created: number; updated: number;
