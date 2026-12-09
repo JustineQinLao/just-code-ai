@@ -1,6 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import * as net from 'net';
+import * as http from 'http';
+import * as https from 'https';
+import * as dns from 'dns';
 import { spawn, ChildProcess } from 'child_process';
 import { runPlans } from './control-run';
 import { Session, SessionOptions, TurnEnd, Answer } from './session';
@@ -25,6 +27,15 @@ const SMALL_BIG = [
 const MAIN = 'You are the JustCode main chat. You see a status summary of all the user\'s projects and may read their files. You never edit anything. Answer in plain words, briefly; name the project for each point.';
 
 export interface AppRun { plan: string; cmd: string; state: 'starting' | 'running' | 'stopped' | 'failed'; lines: string[]; urls: { label: string; url: string }[]; started: number; procs: ChildProcess[] }
+// Names that resolve to this computer (for example through /etc/hosts).
+export async function localDomains(names: string[]) {
+  const out: string[] = [];
+  for (const n of names) {
+    const all = await dns.promises.lookup(n, { all: true }).catch(() => []);
+    if (all.length && all.every(a => a.address === '127.0.0.1' || a.address === '::1' || a.address.startsWith('127.'))) out.push(n);
+  }
+  return out;
+}
 export const onPath = (bin: string) => (process.env.PATH ?? '').split(path.delimiter).concat(['/usr/local/bin', '/opt/homebrew/bin']).some(d => d && fs.existsSync(path.join(d, bin)));
 const URL_RE = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|\d{1,3}(?:\.\d{1,3}){3}):\d{2,5}[^\s"'<>)]*/g;
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
@@ -204,7 +215,8 @@ export class ControlWork {
         for (const raw of b.toString().split(/\r?\n/)) {
           const line = raw.replace(ANSI, '').trimEnd(); if (!line.trim()) continue;
           run.lines.push((many ? `[${part.label}] ` : '') + line.slice(0, 400)); if (run.lines.length > 300) run.lines.shift();
-          for (const url of line.match(URL_RE) ?? []) addUrl(url.replace(/[.,;]+$/, '').replace('0.0.0.0', 'localhost'), /network/i.test(line) ? 'On your network' : many ? part.label : 'On this computer');
+          // Inside Docker Compose, printed links use the container's own ports, not the ones on this computer.
+          if (plan.id !== 'compose') for (const url of line.match(URL_RE) ?? []) addUrl(url.replace(/[.,;]+$/, '').replace('0.0.0.0', 'localhost'), /network/i.test(line) ? 'On your network' : many ? part.label : 'On this computer');
         }
         this.emit();
       };
@@ -217,16 +229,26 @@ export class ControlWork {
         run.state = code === 0 && run.urls.length ? 'stopped' : 'failed'; this.killAll(run); this.emit();
       });
     }
-    // Apps that print no link (Docker, Django) still get one when their expected port answers.
+    // Apps that print no link (Docker, Django) still get one when their expected port gives a real web answer.
+    // A bare open port is not enough: Docker opens ports long before the app inside is ready.
     const ports = plan.parts.flatMap(x => x.ports.map(port => ({ port, label: many || plan.parts[0].ports.length > 1 ? `${x.label === 'docker compose' ? 'Port' : x.label} ${port}` : 'On this computer' })));
+    const secure = (port: number) => port === 443 || port === 8443;
     const probe = setInterval(() => {
       if (run.state === 'stopped' || run.state === 'failed') { clearInterval(probe); return; }
       for (const x of ports) {
-        const sock = net.connect({ host: '127.0.0.1', port: x.port });
-        sock.setTimeout(800); sock.on('connect', () => { sock.destroy(); addUrl(`http://localhost:${x.port}/`, x.label); this.emit(); });
-        sock.on('error', () => sock.destroy()); sock.on('timeout', () => sock.destroy());
+        const lib = secure(x.port) ? https : http;
+        const req = lib.get({ host: '127.0.0.1', port: x.port, path: '/', timeout: 1500, rejectUnauthorized: false }, res => {
+          res.resume();
+          const base = `${secure(x.port) ? 'https' : 'http'}://localhost${x.port === 443 || x.port === 80 ? '' : `:${x.port}`}/`;
+          // The project's own domains that point at this computer come first: they match its certificates and cookies.
+          void localDomains(plan.domains ?? []).then(names => {
+            for (const n of names) if (x.port === 443 || (x.port === 80 && !ports.some(y => y.port === 443))) addUrl(`${secure(x.port) ? 'https' : 'http'}://${n}/`, n);
+            addUrl(base, x.label); this.emit();
+          });
+        });
+        req.on('error', () => req.destroy()); req.on('timeout', () => req.destroy());
       }
-    }, 1500);
+    }, 2000);
     this.emit();
   }
   private killAll(run: AppRun) {

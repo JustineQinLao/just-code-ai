@@ -8,7 +8,8 @@ import { ControlService } from '../control-service';
 import { uid } from '../control-store';
 import { AgentSession } from '../control-runtime';
 import { lastBlock } from '../control-work';
-import { runPlans, composePorts } from '../control-run';
+import { runPlans, composePorts, projectDomains } from '../control-run';
+import { localDomains } from '../control-work';
 import { SessionOptions, Answer } from '../session';
 import * as g from '../git';
 
@@ -200,4 +201,17 @@ test('run app starts every part and finds the link from the expected port when t
     await cmd(s, 'app.stop', id);
     await waitFor(() => s.work.apps.get(id)!.procs.every(p => p.exitCode !== null || p.signalCode !== null));
   } finally { await s.close(); f.clean(); }
+});
+
+test('run app finds the project domains and keeps only the ones that point at this computer', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-dom-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'nginx'));
+    fs.writeFileSync(path.join(dir, 'nginx', 'default.conf'), 'server {\n  listen 443 ssl;\n  server_name shop.test *.shop.test api.shop.test _;\n}\n');
+    fs.writeFileSync(path.join(dir, 'Caddyfile'), 'admin.shop.test, localhost {\n  reverse_proxy app:8000\n}\n');
+    fs.writeFileSync(path.join(dir, '.env'), 'APP_DOMAIN=https://app.shop.test:8443\nSECRET_KEY=nope\n');
+    fs.writeFileSync(path.join(dir, 'hosts'), '127.0.0.1 shop.test demo.shop.test\n10.0.0.5 far.shop.test\n');
+    assert.deepEqual(projectDomains(dir, path.join(dir, 'hosts')).sort(), ['admin.shop.test', 'api.shop.test', 'app.shop.test', 'demo.shop.test', 'shop.test']);
+    assert.deepEqual(await localDomains(['example.invalid']), [], 'names that do not point here are dropped');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

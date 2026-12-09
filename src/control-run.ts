@@ -6,7 +6,7 @@ import * as C from './checks';
 // a part is one command in one folder. Ports are where the app is expected to answer, so a link shows even
 // when the app prints none (Docker, Django).
 export interface RunPart { label: string; cmd: string; cwd: string; ports: number[] }
-export interface RunPlan { id: string; label: string; parts: RunPart[]; needs?: string }
+export interface RunPlan { id: string; label: string; parts: RunPart[]; needs?: string; domains?: string[] }
 
 // Run app never changes the project: it only uses ways of starting it that its own files already define.
 
@@ -70,12 +70,42 @@ function partFor(dir: string, root: string): RunPart | undefined {
   return undefined;
 }
 
+// Domain names the project serves itself under (nginx server_name, Caddy site addresses, *DOMAIN*/*HOST* in .env).
+// Only names that point at this computer are shown later, so production domains never become links.
+export function projectDomains(root: string, hostsFile = process.platform === 'win32' ? 'C:\\Windows\\System32\\drivers\\etc\\hosts' : '/etc/hosts'): string[] {
+  const names = new Set<string>(), env = envOf(root);
+  const files: string[] = [];
+  const walk = (dir: string, depth: number) => {
+    let entries: fs.Dirent[]; try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const f = path.join(dir, e.name);
+      if (e.isDirectory()) { if (depth < 3 && !e.name.startsWith('.') && !SKIP.has(e.name) && e.name !== 'src') walk(f, depth + 1); }
+      else if (/\.conf$|^Caddyfile/i.test(e.name)) files.push(f);
+    }
+  };
+  walk(root, 0);
+  for (const f of files) {
+    const text = read(f);
+    for (const m of text.matchAll(/^\s*server_name\s+([^;]+);/gm)) for (const n of m[1].split(/\s+/)) names.add(n);
+    if (/caddyfile/i.test(f)) for (const m of text.matchAll(/^([^\s{#][^{]*?)\s*\{/gm)) for (const n of m[1].split(/[\s,]+/)) names.add(n.replace(/^https?:\/\//, '').replace(/:\d+$/, ''));
+  }
+  for (const [k, v] of Object.entries(env)) if (/DOMAIN|HOST/.test(k)) for (const n of v.split(/[\s,]+/)) names.add(n.replace(/^https?:\/\//, '').replace(/[:/].*$/, ''));
+  // A wildcard (*.shop.test) covers subdomains the user listed in their hosts file, such as tenants.
+  const wild = [...names].filter(n => n.startsWith('*.')).map(n => n.slice(1).toLowerCase());
+  if (wild.length) for (const line of read(hostsFile).split('\n')) {
+    const [ip, ...hosts] = line.replace(/#.*/, '').trim().split(/\s+/);
+    if (/^(127\.|::1$)/.test(ip ?? '')) for (const h of hosts) if (wild.some(w => h.toLowerCase().endsWith(w))) names.add(h);
+  }
+  const clean = [...names].map(n => expand(n, env).toLowerCase().replace(/^\./, '')).filter(n => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(n) && !/^\d+(\.\d+)+$/.test(n) && n !== 'localhost');
+  return [...new Set(clean)].slice(0, 12);
+}
+
 export function runPlans(root: string): RunPlan[] {
   const plans: RunPlan[] = [], env = envOf(root);
   const compose = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'].find(f => has(root, f));
   if (compose) {
     const ports = composePorts(read(path.join(root, compose)), env);
-    plans.push({ id: 'compose', label: 'Docker Compose', needs: 'docker', parts: [{ label: 'docker compose', cmd: `docker compose -f ${compose} up --build`, cwd: root, ports: [...new Set(ports.map(p => p.port))] }] });
+    plans.push({ id: 'compose', label: 'Docker Compose', needs: 'docker', domains: projectDomains(root), parts: [{ label: 'docker compose', cmd: `docker compose -f ${compose} up --build`, cwd: root, ports: [...new Set(ports.map(p => p.port))] }] });
   } else if (has(root, 'Dockerfile')) {
     const port = Number(/^\s*EXPOSE\s+(\d+)/mi.exec(read(path.join(root, 'Dockerfile')))?.[1]) || 0, tag = `jc-${path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
     plans.push({ id: 'docker', label: 'Docker', needs: 'docker', parts: [{ label: 'docker', cmd: `docker build -t ${tag} . && docker run --rm ${port ? `-p ${port}:${port} ` : ''}${tag}`, cwd: root, ports: port ? [port] : [] }] });
