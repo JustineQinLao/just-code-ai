@@ -180,6 +180,7 @@
     const box = $('#msgs'), atBottom = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 60, oldTop = box?.scrollTop;
     const w = waiting().length;
     $('#top').innerHTML = `<div class="logo"><span class="mk">{}</span>JustCode</div><span class="grow"></span>
+      ${isPhone ? '' : `<button type="button" class="btn ${phoneOn ? 'on' : ''}" data-act="phone" aria-label="Phone access ${phoneOn ? 'on' : 'off'}" title="Phone access">📱<span class="wlabel">${phoneOn ? ' Phone on' : ''}</span></button>`}
       <button type="button" class="btn" data-act="go" data-v="waiting">📥 <span class="wlabel">Waiting on you</span>${w ? ` <span class="cnt">${w}</span>` : ''}</button>
       <span class="dot ${online ? 'run' : 'bad'}" title="${online ? 'Connected to JustCode' : 'Reconnecting…'}"></span>`;
     const sel = route.v === 'main' ? 'main' : ['chat', 'run', 'changes'].includes(route.v) ? route.p : '';
@@ -205,6 +206,39 @@
   }
   const field = (name, label, value = '', ph = '') => `<label for="f-${name}">${label}</label><input class="inp" id="f-${name}" name="${name}" value="${esc(value)}" placeholder="${esc(ph)}" required>`;
 
+  let isPhone = false, phoneOn = false, found = null;
+  async function addRoot(root) {
+    const r = await command('project.add', { root }); $('#dialog').close(); found = null; state = await api('/api/state'); go('chat', r.projectId); toast('Project added.');
+  }
+  function openAdd() {
+    const d = $('#dialog'), q = (drafts['add-q'] || '').toLowerCase();
+    const list = (found || []).filter(x => !q || (x.name + ' ' + x.root).toLowerCase().includes(q));
+    d.innerHTML = `<form data-form="add-path"><h2>Add a project</h2>
+      ${isPhone ? '' : `<button type="button" class="btn p" data-act="pick-folder">Choose folder…</button><p class="sm muted">Opens your computer's folder picker. Pick the project's main folder.</p>`}
+      <b class="sm">Found on this computer</b>
+      ${found === null ? '<p class="sm muted">Looking for projects…</p>' : found.length ? `${found.length > 6 ? `<input class="inp" id="add-q" placeholder="Search ${found.length} projects" value="${esc(drafts['add-q'] || '')}" aria-label="Search projects">` : ''}
+        <div class="found">${list.slice(0, 40).map(x => `<div class="row"><div class="col grow"><b>${esc(x.name)}${x.justcode ? ' <span class="tag">used with JustCode</span>' : ''}</b><span class="sm muted mono">${esc(x.root)}</span></div>${btn('Add', 'add-root', `data-root="${esc(x.root)}"`)}</div>`).join('') || '<p class="sm muted">No match.</p>'}</div>`
+        : '<p class="sm muted">No Git projects found in the usual folders.</p>'}
+      <details><summary class="sm">Or paste a folder path</summary><div class="row"><input class="inp" id="add-path" name="root" placeholder="/Users/you/code/my-app" aria-label="Folder path"><button class="btn">Add</button></div></details>
+      <p class="sm" id="form-error" hidden></p><div class="row between"><span class="sm muted">Needs a Git project. JustCode only adds a .justcode folder inside it.</span><button type="button" class="btn g" data-act="close-dialog">Close</button></div></form>`;
+    if (!d.open) d.showModal();
+    if (found === null) command('project.suggest').then(r => { found = r.projects; if (d.open) openAdd(); }, () => { found = []; });
+    const qi = $('#add-q'); if (qi && document.activeElement !== qi && drafts['add-q']) { qi.focus(); qi.setSelectionRange(qi.value.length, qi.value.length); }
+  }
+  async function phonePanel(action = 'status') {
+    const st = await api('/api/phone', { action: action === 'status' && phoneOn ? 'link' : action });
+    phoneOn = st.on; render();
+    const d = $('#dialog'), until = st.until ? new Date(st.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+    d.innerHTML = `<form><h2>Phone access</h2>${st.on ? `
+      <div class="qr">${st.qr || ''}</div><p class="sm">Scan with your phone's camera. The code works once and expires in 10 minutes.</p>
+      <div class="linkrow"><span class="u grow">${esc(st.url || st.address)}</span>${st.url ? btn('Copy', 'copy', `data-text="${esc(st.url)}"`) : ''}</div>
+      <p class="sm muted">Your phone must be on the same Wi-Fi. Phone access turns off by itself at ${esc(until)}. ${st.phones ? `${st.phones} phone${st.phones > 1 ? 's' : ''} signed in.` : ''}</p>
+      <div class="row between">${btn('Turn off', 'phone-off', '', 'g')}<span class="grow"></span>${btn('New code', 'phone-link')}${btn('Done', 'close-dialog', '', 'p')}</div>`
+      : `<p>Use JustCode from your phone while it is on the same Wi-Fi as this computer.</p>
+      <ul class="sm muted"><li>Off until you turn it on. It turns off by itself after 8 hours.</li><li>Only phones that scan the code can sign in. Turning it off signs every phone out.</li><li>Use it on your own Wi-Fi, not on public networks.</li></ul>
+      <div class="row between"><span class="grow"></span>${btn('Cancel', 'close-dialog', '', 'g')}${btn('Turn on', 'phone-on', '', 'p')}</div>`}</form>`;
+    if (!d.open) d.showModal();
+  }
   document.addEventListener('click', async e => {
     const b = e.target.closest('[data-act]');
     if (menu && !e.target.closest('.popwrap')) { menu = ''; render(); }
@@ -235,7 +269,11 @@
       if (act === 'prompt-cancel') { Object.assign(drafts, { editPrompt: '', 'prompt-text': '', 'prompt-scope': '' }); render(); return; }
       if (act === 'prompt-del') { await command('prompt.delete', { id: d.id }); return; }
       if (act === 'close-dialog') { $('#dialog').close(); return; }
-      if (act === 'add-project') { dialog('Add a project', field('root', 'Project folder (a Git repository)', '', '/Users/you/code/my-app') + '<p class="sm muted">Paste the full path of the folder. JustCode only adds a .justcode folder inside it.</p>', async f => { const r = await command('project.add', { root: f.get('root') }); state = await api('/api/state'); go('chat', r.projectId); }, 'Add project'); return; }
+      if (act === 'add-project') { openAdd(); return; }
+      if (act === 'pick-folder') { b.disabled = true; b.textContent = 'Choose in the window that opened…'; try { const r = await api('/api/pick-folder', {}); if (r.root) await addRoot(r.root); else openAdd(); } finally { b.disabled = false; } return; }
+      if (act === 'add-root') { await addRoot(d.root); return; }
+      if (act === 'phone') { await phonePanel(); return; }
+      if (act === 'phone-on' || act === 'phone-off' || act === 'phone-link') { await phonePanel(act.slice(6)); return; }
       if (act === 'settings') {
         const p = P(d.p);
         dialog(`${p.name} settings`, field('name', 'Name', p.name) + field('model', 'Claude model', p.model, 'sonnet') + `<label for="f-effort">Effort</label><select class="inp" id="f-effort" name="effort">${['', 'low', 'medium', 'high', 'xhigh', 'max'].map(x => `<option value="${x}" ${p.effort === x ? 'selected' : ''}>${x || 'model default'}</option>`).join('')}</select>` + field('checks', 'Tests to run after each change (auto, or one command per line)', p.checks),
@@ -249,11 +287,12 @@
   document.addEventListener('submit', async e => {
     const f = e.target.closest('[data-form]'); if (!f) return; e.preventDefault();
     try {
+      if (f.dataset.form === 'add-path') { const v = $('#add-path').value.trim(); if (!v) { $('#add-path').focus(); return; } try { await addRoot(v); } catch (err) { const x = $('#form-error'); x.hidden = false; x.textContent = err.message; } return; }
       if (f.dataset.form === 'send') { const box = f.querySelector('textarea'), text = box.value.trim(); if (!text) return; await send(f.dataset.scope, text); box.value = ''; return; }
       if (f.dataset.form === 'prompt') { await command('prompt.save', { id: drafts.editPrompt || undefined, text: $('#prompt-text').value, projectId: $('#prompt-scope').value || undefined }); Object.assign(drafts, { editPrompt: '', 'prompt-text': '', 'prompt-scope': '' }); toast('Saved. It shows above the chat box.'); render(); }
     } catch (err) { toast(err.message); }
   });
-  document.addEventListener('input', e => { if (e.target.id) drafts[e.target.id] = e.target.value; if (e.target.matches('textarea.box')) { e.target.style.height = 'auto'; e.target.style.height = Math.min(200, e.target.scrollHeight) + 'px'; } });
+  document.addEventListener('input', e => { if (e.target.id) drafts[e.target.id] = e.target.value; if (e.target.id === 'add-q') openAdd(); if (e.target.matches('textarea.box')) { e.target.style.height = 'auto'; e.target.style.height = Math.min(200, e.target.scrollHeight) + 'px'; } });
   document.addEventListener('change', e => { if (e.target.id) drafts[e.target.id] = e.target.value; });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && menu) { const id = menu; menu = ''; render(); document.querySelector(`[data-act="perm-menu"][data-p="${id}"]`)?.focus(); return; } if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches('textarea.box')) { e.preventDefault(); e.target.form.requestSubmit(); } });
   window.addEventListener('popstate', () => { parseHash(); render(true); });
@@ -262,6 +301,8 @@
   async function boot() {
     const token = new URLSearchParams(location.hash.slice(1)).get('connect');
     if (token) { history.replaceState(null, '', '/'); await api('/api/bootstrap', { token }); }
+    isPhone = !!(await api('/api/health')).phone;
+    if (!isPhone) phoneOn = !!(await api('/api/phone', { action: 'status' }).catch(() => ({}))).on;
     parseHash(); state = await api('/api/state'); online = true; render(true);
     stream = new EventSource('/api/events');
     stream.onmessage = e => { state = JSON.parse(e.data); online = true; render(); };

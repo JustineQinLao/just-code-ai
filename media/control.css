@@ -53,3 +53,8 @@ dialog{border:1px solid var(--line);border-radius:16px;background:var(--surface)
  .back{display:inline-flex}.hide-m{display:none}.phead{padding:8px 10px;gap:6px;flex-wrap:nowrap}.phead .btn{padding:8px 10px}.phead h2{font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.msgs{padding:12px}.composer{padding:8px 10px calc(10px + env(safe-area-inset-bottom))}.page{padding:14px}.bub{max-width:94%}
  #top .wlabel{display:none}
 }
+
+.found{display:flex;flex-direction:column;gap:8px;max-height:320px;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:8px}.found .row{gap:10px;padding:4px}.found .col{gap:0;min-width:0}.found .mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+details summary{cursor:pointer;padding:6px 0}details .row{margin-top:6px}
+.qr{display:grid;place-items:center;background:#fff;border-radius:12px;padding:10px;width:220px;margin:0 auto}.qr svg{width:200px;height:200px}
+#top .btn.on{border-color:var(--primary);color:var(--primary)}

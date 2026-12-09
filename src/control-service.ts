@@ -4,13 +4,14 @@ import { createHash } from 'crypto';
 import { ControlStore, ControlProject, ControlSprint, ControlNote, textField, uid, validateTasks, contextFor, stableContext } from './control-store';
 import { ControlRuntime, RuntimeDeps } from './control-runtime';
 import { ControlWork, startScript } from './control-work';
+import { findProjects } from './control-folders';
 import * as g from './git';
 import * as C from './checks';
 
 export interface ControlCommand { commandId: string; type: string; projectId?: string; sprintId?: string; revision?: number; payload?: Record<string, any> }
 const kinds = new Set(['decision', 'constraint', 'fact', 'question', 'discovery', 'next']);
 // Their results can be large and repeating them is harmless, so no receipt is kept.
-const readOnlyCommands = new Set(['sprint.context', 'sprint.diff', 'legacy.list', 'job.diff']);
+const readOnlyCommands = new Set(['sprint.context', 'sprint.diff', 'legacy.list', 'job.diff', 'project.suggest']);
 const safeUrl = (url: unknown) => { try { return ['http:', 'https:'].includes(new URL(String(url)).protocol); } catch { return false; } };
 
 const realDir = (value: unknown) => { const given = textField(value, 'Project folder', 4096); try { return fs.realpathSync(given); } catch { throw new Error(`Folder not found: ${given}`); } };
@@ -91,6 +92,7 @@ export class ControlService {
       const p: ControlProject = { id: uid(), root, commonDir, name: path.basename(root), pinned: false, checks: 'auto', model: 'sonnet', effort: 'medium', sprints: [], notes: [], lastVisited: 0, links: [], talk: { messages: [] }, jobs: [] };
       this.store.data.projects.push(p); this.store.event(p, 'Project registered'); return { projectId: p.id };
     }
+    if (c.type === 'project.suggest') return { projects: findProjects(undefined, new Set(this.store.data.projects.map(p => p.root))) };
     if (c.type === 'main.send') { await this.work.mainSend(textField(v.text, 'Message')); return { accepted: true }; }
     if (c.type === 'main.stop') { this.work.stop('main'); return; }
     if (c.type === 'prompt.save') {
