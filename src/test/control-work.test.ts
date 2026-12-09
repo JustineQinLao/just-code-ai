@@ -33,6 +33,7 @@ class FakeSession extends EventEmitter implements AgentSession {
   close() { this.open = false; setImmediate(() => this.emit('exit')); }
   kill() { this.open = false; this.emit('exit'); }
   answer(_a: Answer) { return true; }
+  async listCommands() { return [{ name: 'review', description: 'Review the code' }, { name: 'my-skill', description: 'From the project', argumentHint: '<file>' }]; }
 }
 const deps = { makeSession: (o: SessionOptions) => new FakeSession(o), bin: () => '/bin/true', sessionExists: () => true };
 const waitFor = async (ok: () => boolean, ms = 15000) => { const t = Date.now(); while (!ok()) { if (Date.now() - t > ms) throw new Error('Timed out'); await new Promise(r => setTimeout(r, 25)); } };
@@ -165,7 +166,7 @@ test('permission per chat: read only never edits, allow everything lets any comm
     assert.match(o.guard!('Bash', { command: 'git push' }) ?? '', /JustCode owns Git/, 'git stays blocked');
     await cmd(s, 'project.permission', id, { mode: 'read' });
     const jobs = p.jobs.length;
-    o = await turn(6); assert.equal(o.readOnly, true); assert.deepEqual(o.tools, ['Read', 'Glob', 'Grep']);
+    o = await turn(6); assert.equal(o.readOnly, true); assert.ok(o.tools!.includes('Read') && !o.tools!.some(t => ['Write', 'Edit', 'Bash'].includes(t)));
     assert.equal(p.jobs.length, jobs, 'read only makes no change');
     await assert.rejects(cmd(s, 'project.permission', id, { mode: 'root' }), /Unknown permission/);
   } finally { await s.close(); f.clean(); }
@@ -264,5 +265,26 @@ test('the snapshot shows each project current branch', async () => {
     const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId;
     s.snapshot();
     await waitFor(() => (s.snapshot().projects.find(p => p.id === id) as any).branch === 'main');
+  } finally { await s.close(); f.clean(); }
+});
+
+test('slash commands: the / menu lists Claude Code commands without a model request, chats load the user setup, /clear starts fresh', async () => {
+  const f = await fixture(), seen: SessionOptions[] = [];
+  const s = new ControlService(path.join(f.dir, 'state'), { ...deps, makeSession: (o: SessionOptions) => { seen.push(o); return new FakeSession(o); } });
+  try {
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId, p = s.store.project(id);
+    const r = (await cmd(s, 'talk.commands', id)) as any;
+    assert.deepEqual(r.commands.map((c: any) => c.name), ['review', 'my-skill']);
+    assert.deepEqual(seen[0].tools, ['Read', 'Skill'], 'listing commands opens a session without a task');
+    await cmd(s, 'talk.send', id, { text: '/review' });
+    await waitFor(() => p.talk.messages.length === 2);
+    const o = seen[seen.length - 1];
+    assert.equal(o.personal, true); assert.equal(o.isolatedSettings, false);
+    assert.ok(o.tools!.includes('Skill'), 'skills can run');
+    assert.equal(o.guard!('Skill', { skill: 'review' }), undefined, 'the guard lets skills through');
+    const sid = p.talk.sessionId; assert.ok(sid);
+    await cmd(s, 'talk.send', id, { text: '/clear' });
+    assert.equal(p.talk.sessionId, undefined, 'next message starts a fresh conversation');
+    assert.match(p.talk.messages[p.talk.messages.length - 1].text, /fresh conversation/);
   } finally { await s.close(); f.clean(); }
 });

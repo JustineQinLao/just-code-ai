@@ -17,7 +17,7 @@ button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer}:f
 #main{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
 .phead{display:flex;align-items:center;gap:10px;padding:12px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}.phead h2{margin:0;font-size:18px}
 .msgs{flex:1;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:12px}
-.bub{max-width:min(720px,92%);border-radius:14px;padding:11px 14px;white-space:pre-wrap;word-wrap:break-word;overflow-wrap:anywhere}
+.bub{max-width:min(760px,92%);border-radius:14px;padding:11px 14px;word-wrap:break-word;overflow-wrap:anywhere}.bub.user{white-space:pre-wrap}
 .bub.user{align-self:flex-end;background:var(--primary);color:var(--primary-ink)}.bub.assistant{align-self:flex-start;background:var(--surface);border:1px solid var(--line)}.bub.error{align-self:flex-start;background:var(--bad-soft);color:var(--bad)}
 .bub pre{white-space:pre-wrap;background:var(--surface2);border-radius:8px;padding:8px;margin:6px 0;font-size:12.5px}.bub code{font-family:ui-monospace,Menlo,monospace;font-size:.9em}
 .meta{font-size:12.5px;color:var(--ink2);margin-top:6px;white-space:normal}.line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;white-space:normal}
@@ -60,3 +60,20 @@ details summary{cursor:pointer;padding:6px 0}details .row{margin-top:6px}
 #top .btn.on{border-color:var(--primary);color:var(--primary)}
 .plan-cmd{display:block;white-space:pre-wrap;word-break:break-all;margin-top:2px}
 .tag.branch{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--ink);background:var(--surface2);border-color:var(--line);white-space:nowrap}.ell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.bub p{margin:0 0 10px}.bub p:last-child,.bub>*:last-child{margin-bottom:0}.bub .mdh{margin:14px 0 6px;font-size:15.5px}.bub h3.mdh{font-size:17px}
+.bub .mdl{margin:0 0 10px;padding-left:22px}.bub .mdl li{margin:3px 0}.bub blockquote{margin:0 0 10px;padding:6px 12px;border-left:3px solid var(--line);color:var(--ink2)}.bub hr{border:0;border-top:1px solid var(--line);margin:12px 0}
+.bub a{color:var(--primary);text-underline-offset:3px}.bub code{background:var(--surface2);border-radius:5px;padding:1px 5px}.bub pre code{background:none;padding:0}
+.tablewrap{overflow-x:auto;margin:0 0 10px;border:1px solid var(--line);border-radius:10px}.tablewrap table{border-collapse:collapse;width:100%;font-size:13.5px}
+.tablewrap th,.tablewrap td{padding:7px 10px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}.tablewrap th{background:var(--surface2);font-weight:700;white-space:nowrap}.tablewrap tr:last-child td{border-bottom:0}
+.tablewrap tbody tr:nth-child(even) td{background:color-mix(in srgb,var(--surface2) 45%,transparent)}.al-center{text-align:center!important}.al-right{text-align:right!important}
+.slash{position:absolute;left:0;right:0;bottom:calc(100% + 6px);z-index:6;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.3);max-height:300px;overflow:auto;padding:6px}
+.slash button{display:flex;gap:10px;width:100%;text-align:left;border:0;background:transparent;border-radius:8px;padding:8px 10px;align-items:baseline}.slash button.on,.slash button:hover{background:var(--primary-soft)}
+.slash .nm{font-family:ui-monospace,Menlo,monospace;font-weight:700;white-space:nowrap}.slash .ds{color:var(--ink2);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.slash .hint{color:var(--ink2);font-size:12.5px;padding:6px 10px}
+.sendrow{position:relative}
+#split{flex:none;width:var(--split,46vw);display:flex;flex-direction:column;border-left:1px solid var(--line);background:var(--surface);min-width:0}
+#split iframe{flex:1;border:0;width:100%;background:#fff}.splitbar{display:flex;align-items:center;gap:4px;padding:6px 8px;border-bottom:1px solid var(--line)}.splitbar .u{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 6px}
+.splitbar a.icon{text-decoration:none}.splitnote{margin:0;padding:4px 10px;border-top:1px solid var(--line)}
+#splitter{flex:none;width:6px;cursor:col-resize;background:var(--line)}#splitter:hover,#splitter:focus-visible{background:var(--primary)}body.dragging iframe{pointer-events:none}body.dragging{user-select:none}
+body.with-split #rail{width:220px}
+@media (max-width:760px){#split,#splitter{display:none!important}}
+#split[hidden],#splitter[hidden]{display:none}

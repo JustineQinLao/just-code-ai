@@ -48,6 +48,8 @@ export interface ControlProject {
   talk: Talk; jobs: Job[];
   // What Claude may do in this project's chat: ask before other commands, run any command in the safe copy, or only read.
   permission?: 'ask' | 'auto' | 'read';
+  // Slash commands Claude Code offers in this project (built-in, the user's own, skills, plugins), for the / menu.
+  commands?: { at: number; list: { name: string; description: string; argumentHint?: string }[] };
 }
 export interface Receipt { fingerprint: string; state: 'pending' | 'done' | 'failed'; result?: unknown; error?: string; at: number }
 export interface ControlData {

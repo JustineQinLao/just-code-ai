@@ -116,6 +116,7 @@ export class Session {
   mode: string;
   modeNote?: string;               // e.g. Auto mode unavailable, so Claude asks instead
   model?: string;                  // the model actually answering (from Claude, not the setting): shown in the conversation
+  commands: string[] = [];         // slash commands this session offers (from the init message)
   context = 0;                     // tokens in context (last main-thread request)
   output = 0;                      // tokens Claude wrote this session
   private ev = new EventEmitter();
@@ -152,6 +153,11 @@ export class Session {
   private changed() { this.emit('change'); }
 
   get open() { return !this.ended; }
+  // Slash commands with descriptions, straight from Claude Code (no model request).
+  async listCommands(): Promise<{ name: string; description: string; argumentHint?: string }[]> {
+    const q: any = this.q; if (!q?.supportedCommands) return [];
+    return (await q.supportedCommands()).map((c: any) => ({ name: c.name, description: c.description ?? '', argumentHint: c.argumentHint || undefined }));
+  }
 
   async start(prompt?: string) {
     if (prompt) { if (this.o.showFirst) this.step({ kind: 'user', text: prompt }); this.inbox.push(prompt); }
@@ -247,6 +253,7 @@ export class Session {
       case 'system': {
         const s = m as any;
         if (s.subtype === 'init') {
+          if (Array.isArray(s.slash_commands)) { const local = new Set(s.terminal_slash_commands ?? []); this.commands = s.slash_commands.filter((c: string) => !local.has(c)); this.emit('commands'); }
           if (s.model) this.useModel(s.model);
           if (s.permissionMode && s.permissionMode !== this.o.mode) {
             this.modeNote = `${this.o.mode} is not available here, so Claude runs in ${s.permissionMode} mode.`;

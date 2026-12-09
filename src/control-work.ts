@@ -28,11 +28,14 @@ const SMALL_BIG = [
   'Quick requests are made right in the user\'s project folder; big jobs run in their own branch folder. Local settings files (.env and similar) are the user\'s real ones: use them, never edit them.',
 ].join('\n');
 
+// Extra tools a project chat has, like Claude Code in a terminal: skills, a to-do list, web search and fetch.
+const CHAT_TOOLS = ['Skill', 'TodoWrite', 'WebSearch', 'WebFetch'];
+
 // Chat sessions may not start or stop apps and processes: that is Run app's job, and from the safe copy it would
 // run without the real settings or hit other projects (another project's containers holding a port).
 const PROCESS = /\b(?:docker(?:-compose)?|podman)\b(?:\s+compose)?(?:\s+-[^\s]+(?:\s+[^-\s][^\s]*)?)*\s+(?:up|run|start|stop|restart|down|kill|rm|rmi|prune|pause|unpause|exec|create)\b|\b(?:pkill|killall)\b|(?:^|[;&|]\s*|\bxargs\s+)kill\b|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|preview)\b|\bng\s+serve\b|\bmanage\.py\s+runserver\b|\buvicorn\b|\bflask\s+run\b|\brails\s+s(?:erver)?\b|\bartisan\s+serve\b|\bbrew\s+services\b|\blaunchctl\b|\bsystemctl\b/;
 export function chatGuard(root: string, cwd: string, readOnly: boolean): NonNullable<SessionOptions['guard']> {
-  const base = controlGuard(root, cwd, readOnly);
+  const base = controlGuard(root, cwd, readOnly, CHAT_TOOLS);
   return (tool, input) => {
     if (tool === 'Bash' && PROCESS.test(String(input.command ?? ''))) return 'Starting or stopping apps, servers, containers or processes is done with Run app in JustCode, from the real project folder. Tell the user to press Run app.';
     return base(tool, input);
@@ -133,7 +136,7 @@ export class ControlWork {
   stop(key: string) { this.live.get(key)?.kill(); }
 
   // One Claude turn; the session is resumed next time while its context stays small.
-  private turn(key: string, o: { cwd: string; talk: Talk; prompt: string; model: string; effort: string; label: string; readOnly: boolean; anyCommand?: boolean; guard: SessionOptions['guard']; addDirs?: string[]; append: string }): Promise<TurnEnd> {
+  private turn(key: string, o: { cwd: string; talk: Talk; prompt: string; model: string; effort: string; label: string; readOnly: boolean; anyCommand?: boolean; guard: SessionOptions['guard']; addDirs?: string[]; append: string; personal?: boolean; onCommands?: (list: { name: string; description: string; argumentHint?: string }[]) => void }): Promise<TurnEnd> {
     if (this.closed) throw new Error('JustCode is stopping.');
     if (this.live.has(key)) throw new Error('Claude is still answering here. Wait or press Stop.');
     const bin = this.deps.bin?.() ?? claudeBin('');
@@ -143,8 +146,9 @@ export class ControlWork {
     if (id && (!exists(o.cwd, id) || (o.talk.contextTokens ?? 0) > 80_000)) id = undefined;
     const fresh = !id; o.talk.sessionId = id ?? uid();
     const session: AgentSession = (this.deps.makeSession ?? ((x: SessionOptions) => new Session(x)))({
-      bin, cwd: o.cwd, sessionId: o.talk.sessionId, resume: !fresh, mode: 'default', model: o.model, effort: o.effort || undefined, isolatedSettings: true,
-      tools: o.readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'],
+      // personal: the user's own Claude setup (their commands, skills, plugins, CLAUDE.md) like the Claude Code terminal.
+      bin, cwd: o.cwd, sessionId: o.talk.sessionId, resume: !fresh, mode: 'default', model: o.model, effort: o.effort || undefined, isolatedSettings: !o.personal, personal: o.personal,
+      tools: [...(o.readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash']), ...(o.personal ? CHAT_TOOLS : [])],
       allowed: o.readOnly ? ['Read', 'Glob', 'Grep'] : o.anyCommand ? ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)'],
       rules: () => [], env: claudeEnv(), idleMs: 60_000, label: o.label, readOnly: o.readOnly, guard: o.guard, addDirs: o.addDirs, append: o.append,
     });
@@ -159,7 +163,9 @@ export class ControlWork {
       session.on('turn', (r: TurnEnd) => {
         o.talk.sessionId = r.sessionId ?? o.talk.sessionId; o.talk.contextTokens = session.context; result = r;
         exitTimer = setTimeout(() => { session.kill(); finish(r.ok ? undefined : new Error(r.error ?? 'Claude did not finish.')); }, 6000);
-        session.close();
+        // Refresh the / menu from the same session before it closes (no model request).
+        const list = o.onCommands && session.listCommands ? Promise.race([session.listCommands().then(l => o.onCommands!(l)).catch(() => undefined), new Promise(r2 => setTimeout(r2, 1500))]) : Promise.resolve();
+        void list.then(() => session.close());
       });
       session.on('exit', (e?: string) => finish(result ? (result.ok ? undefined : new Error(result.error ?? 'Claude did not finish.')) : new Error(e || 'Stopped.')));
       session.start(`${recent ? `Earlier in this chat:\n${recent}\n\n` : ''}${o.prompt}`).catch(e => { session.kill(); finish(e); });
@@ -187,6 +193,12 @@ export class ControlWork {
   async send(p: ControlProject, text: string, big: boolean) {
     const key = `${p.id}:talk`;
     if (this.live.has(key)) throw new Error('Claude is still answering here. Wait or press Stop.');
+    // /clear is JustCode's own: a fresh conversation next time (the old messages stay visible here).
+    if (/^\/(clear|new)\s*$/.test(text.trim())) {
+      p.talk.sessionId = undefined; p.talk.contextTokens = 0;
+      p.talk.messages.push({ id: uid(), role: 'user', text, at: Date.now() }, { id: uid(), role: 'assistant', text: 'Started a fresh conversation. Claude no longer remembers the messages above.', at: Date.now() });
+      this.store.save(); return;
+    }
     this.acquire(p);
     p.talk.messages.push({ id: uid(), role: 'user', text, at: Date.now() }); this.store.save();
     void this.run(p, text, big, key).catch(e => { p.talk.messages.push({ id: uid(), role: 'error', text: String(e.message), at: Date.now() }); this.store.event(p, `Chat: ${e.message}`); });
@@ -202,7 +214,7 @@ export class ControlWork {
     if (!big) {
       await g.exclude(p.root, false);
       const branch = await g.currentBranch(p.root), before = await snapTree(p.root);
-      const r = await this.turn(key, { cwd: p.root, talk: p.talk, model: p.model, effort: p.effort, label: p.name, readOnly, anyCommand: mode === 'auto', guard: chatGuard(p.root, p.root, readOnly), append, prompt: text });
+      const r = await this.turn(key, { cwd: p.root, talk: p.talk, model: p.model, effort: p.effort, label: p.name, readOnly, anyCommand: mode === 'auto', guard: chatGuard(p.root, p.root, readOnly), append, prompt: text, personal: true, onCommands: list => { p.commands = { at: Date.now(), list }; } });
       msg.text = r.text || 'Done.';
       const after = await snapTree(p.root);
       // JustCode's own files (some projects track .justcode/) are never part of Claude's change.
@@ -218,7 +230,7 @@ export class ControlWork {
       const { wt, branch, tip } = await this.safeCopy(p);
       // A fresh session for the job's worktree; it gets the recent messages, including the approved plan.
       const talk = { messages: p.talk.messages } as Talk;
-      const r = await this.turn(key, { cwd: wt, talk, model: p.model, effort: p.effort, label: p.name, readOnly, anyCommand: mode === 'auto', guard: chatGuard(p.root, wt, readOnly), append,
+      const r = await this.turn(key, { cwd: wt, talk, model: p.model, effort: p.effort, label: p.name, readOnly, anyCommand: mode === 'auto', guard: chatGuard(p.root, wt, readOnly), append, personal: true,
         prompt: `${text}\n\nThe user approved the plan. Do the work now, run the tests, then summarise in plain words.` });
       msg.text = r.text || 'Done.';
       if ((await g.git(wt, ['status', '--porcelain'])).trim()) {
@@ -304,6 +316,22 @@ export class ControlWork {
       prompt: `Projects now:\n${this.status() || '- none registered'}\n\nUser: ${text}` })
       .then(r => { talk.messages.push({ id: uid(), role: 'assistant', text: r.text || '…', at: Date.now() }); talk.messages = talk.messages.slice(-200); this.store.save(); })
       .catch(e => { talk.messages.push({ id: uid(), role: 'error', text: String(e.message), at: Date.now() }); this.store.save(); });
+  }
+
+  // The / menu before the first message: open Claude Code in the project without a prompt, ask for its commands,
+  // close it. Costs no tokens. Cached on the project; refreshed after each chat turn as well.
+  async commands(p: ControlProject) {
+    if (p.commands && Date.now() - p.commands.at < 6 * 3_600_000) return p.commands.list;
+    const bin = this.deps.bin?.() ?? claudeBin(''); if (!bin) return [];
+    const session: AgentSession = (this.deps.makeSession ?? ((x: SessionOptions) => new Session(x)))({
+      bin, cwd: p.root, sessionId: uid(), resume: false, mode: 'default', model: p.model, isolatedSettings: false, personal: true,
+      tools: ['Read', 'Skill'], allowed: [], rules: () => [], env: claudeEnv(), idleMs: 30_000, label: `${p.name} commands`, readOnly: true, append: '',
+    });
+    try {
+      await session.start();
+      const list = await Promise.race([session.listCommands?.() ?? Promise.resolve([]), new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 20_000))]);
+      p.commands = { at: Date.now(), list }; this.store.save(); return list;
+    } catch { return p.commands?.list ?? []; } finally { session.kill(); }
   }
 
   // Run app: one of the project's own ways of starting (see control-run). Every part runs in its own process group;

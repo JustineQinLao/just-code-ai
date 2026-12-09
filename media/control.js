@@ -60,8 +60,40 @@
   /* ---------- pieces ---------- */
   const btn = (label, act, data = '', cls = '') => `<button type="button" class="btn ${cls}" data-act="${act}" ${data}>${label}</button>`;
   const chip = (k, t) => `<span class="chip ${k}">${esc(t)}</span>`;
-  const format = text => esc(String(text).replace(/```justcode-(ask|plan)[\s\S]*?```/g, '').replace(/\n{3,}/g, '\n\n').trim())
-    .replace(/```[\w-]*\n?([\s\S]*?)```/g, '<pre>$1</pre>').replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+  // Markdown as Claude writes it: headings, lists, tables, quotes, code, links. Everything is escaped first; only
+  // these tags are produced, and links must be http(s).
+  const inline = t => esc(t)
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, '$1<i>$2</i>')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+  const cells = l => l.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => c.trim());
+  function format(text) {
+    const lines = String(text || '').replace(/```justcode-(ask|plan)[\s\S]*?```/g, '').replace(/\r/g, '').split('\n'), out = [];
+    for (let i = 0; i < lines.length;) {
+      const l = lines[i];
+      if (/^\s*```/.test(l)) { const body = []; i++; while (i < lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i++]); i++; out.push(`<pre><code>${esc(body.join('\n'))}</code></pre>`); continue; }
+      if (/^\s*\|.*\|\s*$/.test(l) && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] || '')) {
+        const head = cells(l), align = cells(lines[i + 1]).map(c => /^:-+:$/.test(c) ? 'center' : /-:$/.test(c) ? 'right' : ''); i += 2; const rows = [];
+        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
+        const td = (tag, c, k) => `<${tag}${align[k] ? ` class="al-${align[k]}"` : ''}>${inline(c)}</${tag}>`;
+        out.push(`<div class="tablewrap"><table><thead><tr>${head.map((c, k) => td('th', c, k)).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${head.map((_, k) => td('td', r[k] ?? '', k)).join('')}</tr>`).join('')}</tbody></table></div>`); continue;
+      }
+      const h = /^(#{1,4})\s+(.*)$/.exec(l); if (h) { out.push(`<h${h[1].length + 2} class="mdh">${inline(h[2])}</h${h[1].length + 2}>`); i++; continue; }
+      if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(l)) {
+        const ordered = /^\s*\d/.test(l), items = [];
+        while (i < lines.length && /^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[i])) { let item = lines[i++].replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ''); while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[i])) item += ' ' + lines[i++].trim(); items.push(item); }
+        out.push(`<${ordered ? 'ol' : 'ul'} class="mdl">${items.map(x => `<li>${inline(x.replace(/^\[( |x)\]\s*/i, (m, c) => c.trim() ? '✓ ' : '☐ '))}</li>`).join('')}</${ordered ? 'ol' : 'ul'}>`); continue;
+      }
+      if (/^\s*>\s?/.test(l)) { const q = []; while (i < lines.length && /^\s*>\s?/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, '')); out.push(`<blockquote>${q.map(inline).join('<br>')}</blockquote>`); continue; }
+      if (/^\s*(?:---+|\*\*\*+)\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
+      if (!l.trim()) { i++; continue; }
+      const para = []; while (i < lines.length && lines[i].trim() && !/^\s*(```|\||#{1,4}\s|>|(?:[-*+]|\d+[.)])\s)/.test(lines[i])) para.push(lines[i++]);
+      if (!para.length) para.push(lines[i++]);
+      out.push(`<p>${para.map(inline).join('<br>')}</p>`);
+    }
+    return out.join('');
+  }
   const filesTag = j => { const f = j.files || [], a = f.reduce((n, x) => n + x.add, 0), d = f.reduce((n, x) => n + x.del, 0); return `<span class="tag">${f.length} file${f.length === 1 ? '' : 's'} · +${a} −${d}</span>`; };
   function jobLine(p, j) {
     const st = j.state === 'applied' ? chip('ok', j.direct ? 'Changed in your folder' : `Added to ${j.target}`) : j.state === 'undone' ? chip('', 'Undone') : !passed(j) ? chip('bad', 'Tests failed') : chip('flag', 'Waiting for your OK');
@@ -93,7 +125,7 @@
     const list = state.prompts.filter(x => !x.projectId || (p && x.projectId === p.id));
     const busy = !!liveOf(p ? p.id + ':talk' : 'main');
     return `<div class="composer"><div class="chips">${list.map(x => `<button type="button" class="pchip" data-act="say" data-scope="${scope}" data-text="${esc(x.text)}" ${busy ? 'disabled' : ''}>★ ${esc(x.text)}</button>`).join('')}<button type="button" class="pchip" data-act="go" data-v="prompts">+ Save prompt</button></div>
-      <form class="row" data-form="send" data-scope="${scope}"><textarea class="box" id="box-${scope}" rows="1" aria-label="Message" placeholder="${p ? `Ask Claude to do something in ${esc(p.name)}…` : 'Ask about any project…'}">${esc(drafts['box-' + scope] || '')}</textarea><button class="btn p" ${busy ? 'disabled' : ''}>Send</button></form></div>`;
+      <form class="row sendrow" data-form="send" data-scope="${scope}">${p ? slashMenu(p) : ''}<textarea class="box" id="box-${scope}" rows="1" aria-label="Message" ${p ? 'aria-autocomplete="list" aria-controls="slash"' : ''} placeholder="${p ? `Ask Claude to do something in ${esc(p.name)}… (type / for commands)` : 'Ask about any project…'}">${esc(drafts['box-' + scope] || '')}</textarea><button class="btn p" ${busy ? 'disabled' : ''}>Send</button></form></div>`;
   }
   const svg = d => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
   const PERM = {
@@ -107,6 +139,43 @@
     return `<span class="popwrap"><button type="button" class="btn g icon ${cur !== 'ask' ? 'hot' : ''}" data-act="perm-menu" data-p="${p.id}" aria-haspopup="menu" aria-expanded="${menu === p.id}" aria-label="Permissions: ${m.t}" title="Permissions: ${m.t}">${m.icon}</button>${menu === p.id ? `<div class="popover" role="menu" aria-label="Permissions for this chat"><b class="sm">What may Claude do here?</b>${Object.entries(PERM).map(([k, x]) => `<button type="button" class="popt ${k === cur ? 'on' : ''}" role="menuitemradio" aria-checked="${k === cur}" data-act="perm" data-p="${p.id}" data-mode="${k}">${x.icon}<span class="grow"><b>${x.t}</b><span class="sm muted">${x.d}</span></span></button>`).join('')}</div>` : ''}</span>`;
   }
   const branchTag = p => p.branch ? `<span class="tag branch" title="Current branch: quick changes land here">⎇ ${esc(p.branch)}</span>` : '';
+  // The / menu: Claude Code's own commands for this project (built-in, yours, skills, plugins), plus /clear.
+  let slash = null; const asked = new Set();
+  const OWN = [{ name: 'clear', description: 'Start a fresh conversation (the messages above stay visible)' }];
+  function slashList(p) {
+    if (!p.commands && !asked.has(p.id)) { asked.add(p.id); command('talk.commands', {}, p.id).then(r => { p.commands = { list: r.commands }; render(); }, () => undefined); }
+    const seen = new Set(OWN.map(c => c.name)), all = [...OWN, ...(p.commands?.list || []).filter(c => !seen.has(c.name))];
+    const q = slash.q.toLowerCase();
+    return all.filter(c => c.name.toLowerCase().includes(q)).sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q))).slice(0, 50);
+  }
+  function slashMenu(p) {
+    if (!slash || slash.scope !== p.id) return '';
+    const list = slashList(p); slash.items = list; slash.idx = Math.min(slash.idx, Math.max(0, list.length - 1));
+    return `<div class="slash" id="slash" role="listbox" aria-label="Commands">${list.map((c, i) => `<button type="button" role="option" aria-selected="${i === slash.idx}" class="${i === slash.idx ? 'on' : ''}" data-act="slash-pick" data-name="${esc(c.name)}"><span class="nm">/${esc(c.name)}</span>${c.argumentHint ? `<span class="ds mono">${esc(c.argumentHint)}</span>` : ''}<span class="ds">${esc(c.description)}</span></button>`).join('') || `<div class="hint">${p.commands ? 'No command matches.' : 'Loading commands…'}</div>`}</div>`;
+  }
+  // Side by side: the running app in a panel next to the chat. Built once per link, never re-rendered with the
+  // page, so the app keeps its state while chats update.
+  let splitUrl = sessionStorage.getItem('jc.split') || '';
+  function showSplit(url) {
+    splitUrl = /^https?:\/\//.test(url) ? url : ''; sessionStorage.setItem('jc.split', splitUrl);
+    const pane = $('#split'), bar = $('#splitter');
+    pane.hidden = bar.hidden = !splitUrl; document.body.classList.toggle('with-split', !!splitUrl);
+    pane.innerHTML = splitUrl ? `<div class="splitbar"><span class="u grow mono sm" title="${esc(splitUrl)}">${esc(splitUrl)}</span><button type="button" class="btn g icon" data-act="split-reload" aria-label="Reload the app" title="Reload">⟳</button><a class="btn g icon" href="${esc(splitUrl)}" target="_blank" rel="noopener noreferrer" aria-label="Open in a new tab" title="Open in a new tab">↗</a><button type="button" class="btn g icon" data-act="split-close" aria-label="Close side by side" title="Close">✕</button></div>
+      <iframe src="${esc(splitUrl)}" title="Your app" referrerpolicy="no-referrer"></iframe><p class="sm muted splitnote">Blank or refused? Some apps block being shown inside another page. Use ↗ to open it in a tab.</p>` : '';
+  }
+  { // Drag the divider to resize; arrow keys work too.
+    const bar = $('#splitter'); let drag = false;
+    const size = x => { const w = Math.min(Math.max(window.innerWidth - x, 320), window.innerWidth - 520); document.documentElement.style.setProperty('--split', w + 'px'); sessionStorage.setItem('jc.splitw', String(w)); };
+    const w0 = Number(sessionStorage.getItem('jc.splitw')); if (w0) document.documentElement.style.setProperty('--split', w0 + 'px');
+    bar.addEventListener('pointerdown', e => { drag = true; bar.setPointerCapture(e.pointerId); document.body.classList.add('dragging'); });
+    bar.addEventListener('pointermove', e => { if (drag) size(e.clientX); });
+    bar.addEventListener('pointerup', () => { drag = false; document.body.classList.remove('dragging'); });
+    bar.addEventListener('keydown', e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); size(bar.getBoundingClientRect().left + (e.key === 'ArrowLeft' ? -40 : 40)); } });
+  }
+  function slashPick(name) {
+    const box = document.getElementById('box-' + slash.scope); const v = `/${name} `;
+    drafts['box-' + slash.scope] = v; slash = null; render(); const b = document.getElementById(box?.id); if (b) { b.value = v; b.focus(); b.setSelectionRange(v.length, v.length); }
+  }
   const backBtn = (v = 'list', p = '') => `<button type="button" class="btn g back" data-act="go" data-v="${v}" data-p="${p}" aria-label="Back">‹</button>`;
 
   /* ---------- views ---------- */
@@ -135,7 +204,7 @@
     else if (st === 'starting') body = `<div class="card"><div class="working"><span class="spin"></span><div class="grow"><b>Starting…</b><div class="sm muted mono">${esc(a.cmd)}</div></div>${btn('Cancel', 'app-stop', `data-p="${p.id}"`)}</div></div>`;
     else if (st === 'running') body = `<div class="card"><div class="row between wrapf"><div class="row"><span class="dot run"></span><b>Running</b><span class="sm muted mono">${esc(a.cmd)}</span></div><div class="row">${btn('Restart', 'app-restart', `data-p="${p.id}"`)}${btn('Stop', 'app-stop', `data-p="${p.id}"`)}</div></div>
       ${a.waiting?.length ? `<div class="banner flag"><div class="grow"><b>Not answering yet: ${a.waiting.map(w => `${esc(w.name)} (port ${w.port})`).join(', ')}</b><span class="sm">${a.waiting.some(w => w.port === 443 || w.port === 80) && a.domains?.length ? `Your domains (${a.domains.slice(0, 3).map(esc).join(', ')}) open here once it answers. ` : ''}If it stays like this, the port may have been busy when the app started: press Restart.</span></div></div>` : ''}
-      ${[...a.urls].sort((x, y) => Number(/\/\/localhost[:/]/.test(x.url)) - Number(/\/\/localhost[:/]/.test(y.url)) || (Number(new URL(x.url).port) || 0) - (Number(new URL(y.url).port) || 0)).map(u => `<div class="linkrow"><div class="col grow"><span class="sm muted">${esc(u.label)}</span><span class="u">${esc(u.url)}</span></div>${btn('Copy', 'copy', `data-text="${esc(u.url)}"`)}<a class="btn p" href="${esc(u.url)}" target="_blank" rel="noopener noreferrer">Open</a></div>`).join('')}</div>`;
+      ${[...a.urls].sort((x, y) => Number(/\/\/localhost[:/]/.test(x.url)) - Number(/\/\/localhost[:/]/.test(y.url)) || (Number(new URL(x.url).port) || 0) - (Number(new URL(y.url).port) || 0)).map(u => `<div class="linkrow"><div class="col grow"><span class="sm muted">${esc(u.label)}</span><span class="u">${esc(u.url)}</span></div>${btn('Copy', 'copy', `data-text="${esc(u.url)}"`)}${isPhone ? '' : btn('Side by side', 'split', `data-url="${esc(u.url)}"`)}<a class="btn p" href="${esc(u.url)}" target="_blank" rel="noopener noreferrer">Open</a></div>`).join('')}</div>`;
     else body = `<div class="banner bad"><div class="grow"><b>The app didn't start</b><span class="sm">Read the last lines below, or let Claude fix it.</span></div>${btn('Ask Claude to fix', 'say', `data-scope="${p.id}" data-goto="1" data-text="${esc('The app did not start. Fix it. Last output:\n' + a.lines.slice(-12).join('\n'))}"`, 'p')}${btn('Try again', 'app-start', `data-p="${p.id}"`)}</div>`;
     return `<div class="phead">${backBtn('chat', p.id)}<div class="col grow"><h2>Run app</h2><span class="sm muted">${esc(p.name)} · starts in ${esc(p.root)}</span></div>${btn('Back to chat', 'go', `data-v="chat" data-p="${p.id}"`, 'g hide-m')}</div>
       <div class="page"><div class="wrap">${body}${a?.lines.length ? `<div class="card"><h3>Last lines</h3><div class="term">${esc(a.lines.join('\n'))}</div></div>` : ''}</div></div>`;
@@ -253,6 +322,10 @@
     const d = b.dataset, act = d.act;
     try {
       if (act === 'go') { go(d.v, d.p || (d.v === 'chat' || d.v === 'run' || d.v === 'changes' ? route.p : ''), d.job || ''); return; }
+      if (act === 'slash-pick') { slashPick(d.name); return; }
+      if (act === 'split') { showSplit(d.url); if (route.v === 'run') go('chat', route.p); return; }
+      if (act === 'split-close') { showSplit(''); return; }
+      if (act === 'split-reload') { const f = $('#split iframe'); if (f) f.src = f.src; return; }
       if (act === 'pick') { picks[d.m][+d.i] = +d.j; render(); return; }
       if (act === 'answers') {
         const scope = d.scope, t = scope === 'main' ? state.main : P(scope).talk, m = t.messages.find(x => x.id === d.m), qs = block(m.text, 'ask');
@@ -300,9 +373,22 @@
       if (f.dataset.form === 'prompt') { await command('prompt.save', { id: drafts.editPrompt || undefined, text: $('#prompt-text').value, projectId: $('#prompt-scope').value || undefined }); Object.assign(drafts, { editPrompt: '', 'prompt-text': '', 'prompt-scope': '' }); toast('Saved. It shows above the chat box.'); render(); }
     } catch (err) { toast(err.message); }
   });
-  document.addEventListener('input', e => { if (e.target.id) drafts[e.target.id] = e.target.value; if (e.target.id === 'add-q') openAdd(); if (e.target.matches('textarea.box')) { e.target.style.height = 'auto'; e.target.style.height = Math.min(200, e.target.scrollHeight) + 'px'; } });
+  document.addEventListener('input', e => {
+    if (e.target.matches?.('textarea.box')) {
+      const scope = e.target.closest('form').dataset.scope, m = /^\/(\S*)$/.exec(e.target.value);
+      const next = m && scope !== 'main' ? { scope, q: m[1], idx: slash?.scope === scope && slash.q === m[1] ? slash.idx : 0 } : null;
+      if (JSON.stringify(next && [next.scope, next.q]) !== JSON.stringify(slash && [slash.scope, slash.q])) { slash = next; drafts[e.target.id] = e.target.value; render(); }
+    }
+    if (e.target.id) drafts[e.target.id] = e.target.value; if (e.target.id === 'add-q') openAdd(); if (e.target.matches('textarea.box')) { e.target.style.height = 'auto'; e.target.style.height = Math.min(200, e.target.scrollHeight) + 'px'; } });
   document.addEventListener('change', e => { if (e.target.id) drafts[e.target.id] = e.target.value; });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && menu) { const id = menu; menu = ''; render(); document.querySelector(`[data-act="perm-menu"][data-p="${id}"]`)?.focus(); return; } if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches('textarea.box')) { e.preventDefault(); e.target.form.requestSubmit(); } });
+  document.addEventListener('keydown', e => {
+    if (slash && e.target.matches?.('textarea.box')) {
+      const n = slash.items?.length || 0;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); slash.idx = (slash.idx + (e.key === 'ArrowDown' ? 1 : -1) + n) % Math.max(n, 1); render(); document.querySelector('#slash .on')?.scrollIntoView({ block: 'nearest' }); return; }
+      if ((e.key === 'Enter' || e.key === 'Tab') && n) { e.preventDefault(); slashPick(slash.items[slash.idx].name); return; }
+      if (e.key === 'Escape') { e.preventDefault(); slash = null; render(); return; }
+    }
+    if (e.key === 'Escape' && menu) { const id = menu; menu = ''; render(); document.querySelector(`[data-act="perm-menu"][data-p="${id}"]`)?.focus(); return; } if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches('textarea.box')) { e.preventDefault(); e.target.form.requestSubmit(); } });
   window.addEventListener('popstate', () => { parseHash(); render(true); });
   addEventListener('resize', () => render());
 
@@ -311,7 +397,7 @@
     if (token) { history.replaceState(null, '', '/'); await api('/api/bootstrap', { token }); }
     isPhone = !!(await api('/api/health')).phone;
     if (!isPhone) phoneOn = !!(await api('/api/phone', { action: 'status' }).catch(() => ({}))).on;
-    parseHash(); state = await api('/api/state'); online = true; render(true);
+    parseHash(); state = await api('/api/state'); online = true; render(true); if (!isPhone) showSplit(splitUrl);
     stream = new EventSource('/api/events');
     stream.onmessage = e => { state = JSON.parse(e.data); online = true; render(); };
     stream.onerror = () => { online = false; render(); api('/api/state').then(v => { state = v; online = true; render(); }, () => undefined); };

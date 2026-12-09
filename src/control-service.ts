@@ -12,7 +12,7 @@ import * as C from './checks';
 export interface ControlCommand { commandId: string; type: string; projectId?: string; sprintId?: string; revision?: number; payload?: Record<string, any> }
 const kinds = new Set(['decision', 'constraint', 'fact', 'question', 'discovery', 'next']);
 // Their results can be large and repeating them is harmless, so no receipt is kept.
-const readOnlyCommands = new Set(['sprint.context', 'sprint.diff', 'legacy.list', 'job.diff', 'project.suggest']);
+const readOnlyCommands = new Set(['sprint.context', 'sprint.diff', 'legacy.list', 'job.diff', 'project.suggest', 'talk.commands']);
 const safeUrl = (url: unknown) => { try { return ['http:', 'https:'].includes(new URL(String(url)).protocol); } catch { return false; } };
 
 const realDir = (value: unknown) => { const given = textField(value, 'Project folder', 4096); try { return fs.realpathSync(given); } catch { throw new Error(`Folder not found: ${given}`); } };
@@ -123,6 +123,7 @@ export class ControlService {
     if (c.type === 'work.answer') { this.work.answer(textField(v.key, 'Key', 200), { id: textField(v.id, 'Question ID', 200), choice: v.choice === 'allow' ? 'allow' : 'deny', message: typeof v.message === 'string' ? v.message.slice(0, 4000) : undefined }); return; }
     const p = this.store.project(c.projectId);
     if (c.type === 'talk.send') { if (!fs.existsSync(p.root)) throw new Error('Project folder not found.'); await this.work.send(p, textField(v.text, 'Message'), v.big === true); return { accepted: true }; }
+    if (c.type === 'talk.commands') return { commands: await this.work.commands(p) };
     if (c.type === 'talk.stop') { this.work.stop(`${p.id}:talk`); return; }
     if (c.type === 'project.permission') { if (!['ask', 'auto', 'read'].includes(v.mode)) throw new Error('Unknown permission.'); p.permission = v.mode; this.store.event(p, `Permission: ${v.mode}`); return; }
     if (c.type.startsWith('job.')) {

@@ -85,7 +85,7 @@ export async function startControlServer(service: ControlService, port: number, 
       res.setHeader('cache-control', 'no-store');
       res.setHeader('x-content-type-options', 'nosniff');
       res.setHeader('referrer-policy', 'no-referrer');
-      res.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+      res.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-src http: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
       const url = new URL(req.url ?? '/', `http://${host}`);
       // The service's own bearer token is for the CLI on this computer only.
       const trusted = door.name === 'local' && typeof req.headers.authorization === 'string' && equal(req.headers.authorization, `Bearer ${bearer}`);
