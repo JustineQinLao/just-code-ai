@@ -163,3 +163,5 @@ body.with-split #rail{width:220px}
 .qform{display:flex;flex-direction:column;gap:10px}.qq{display:flex;flex-direction:column;gap:6px}.qq .chip{align-self:flex-start}
 .qopts{display:flex;flex-direction:column;gap:6px}.qopt{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:2px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);cursor:pointer;font:inherit}
 .qopt.on{border-color:var(--primary);background:var(--primary-soft);box-shadow:0 0 0 1px var(--primary)}
+.qprev{white-space:pre-wrap;font-size:12px;background:var(--surface2);border-radius:6px;padding:6px 8px;margin:4px 0 0;max-height:220px;overflow:auto;width:100%}.dot[data-effort=""]::after{width:7px;height:7px;background:none;border:1.5px solid var(--ink2)}
+@media (max-width:760px){.popover{max-height:70vh;overflow:auto}}

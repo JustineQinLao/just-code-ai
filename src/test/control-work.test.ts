@@ -364,7 +364,7 @@ test('the / menu refreshes when the Claude setup changes (a plugin installed), n
   const fakeHome = path.join(f.dir, 'home'); fs.mkdirSync(path.join(fakeHome, '.claude', 'plugins'), { recursive: true }); process.env.HOME = fakeHome;
   try {
     const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId, p = s.store.project(id);
-    s.store.data.modelList = [{ value: 'sonnet', name: 'Sonnet', description: '', efforts: [] }]; p.commands = { at: Date.now() - 60_000, list: [{ name: 'jc:sprint', description: 'x' }, { name: 'old', description: 'cached' }] };
+    s.store.data.modelListAt = Date.now(); p.commands = { at: Date.now() - 60_000, list: [{ name: 'jc:sprint', description: 'x' }, { name: 'old', description: 'cached' }] };
     assert.deepEqual(((await cmd(s, 'talk.commands', id)) as any).commands.map((c: any) => c.name), ['jc:sprint', 'old'], 'unchanged setup: cached list');
     fs.writeFileSync(path.join(fakeHome, '.claude', 'plugins', 'installed_plugins.json'), '{}');
     assert.deepEqual(((await cmd(s, 'talk.commands', id)) as any).commands.map((c: any) => c.name), ['review', 'my-skill'], 'plugin installed after the list was made: fresh list');

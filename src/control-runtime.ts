@@ -37,7 +37,7 @@ export function controlGuard(root: string, cwd: string, readOnly: boolean, extra
     if (violation) return violation;
     if (extraTools !== 'any' && ![...['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'AskUserQuestion'], ...extraTools].includes(tool)) return 'This tool is not enabled for the sprint.';
     if (readOnly && ['Write', 'Edit', 'Bash'].includes(tool)) return 'Sprint planning/review is read-only; use Read, Glob and Grep.';
-    const file = input.file_path ?? input.path;
+    const file = input.file_path ?? input.notebook_path ?? input.path;
     if (typeof file === 'string') {
       const full = resolvedFile(path.resolve(cwd, file));
       if (!inDir(fs.realpathSync(cwd), full)) return 'This request is outside the sprint working directory.';

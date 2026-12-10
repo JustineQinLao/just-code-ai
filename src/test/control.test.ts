@@ -429,3 +429,9 @@ test('answers to Claude questions: question to answer strings only', () => {
   assert.throws(() => answerMap({ q: 1 }), /Invalid answers/);
   assert.throws(() => answerMap(['x']), /Invalid answers/);
 });
+
+test('page scripts parse (a syntax error blanks the whole control center)', () => {
+  const { execFileSync } = require('child_process') as typeof import('child_process');
+  const dir = path.join(__dirname, '..', '..', 'media');
+  for (const f of fs.readdirSync(dir).filter((x: string) => x.endsWith('.js'))) execFileSync(process.execPath, ['--check', path.join(dir, f)]);
+});

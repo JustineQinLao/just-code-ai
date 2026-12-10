@@ -159,7 +159,7 @@ export class ControlService {
     if (c.type === 'talk.send') { if (!fs.existsSync(p.root)) throw new Error('Project folder not found.'); await this.work.send(p, textField(v.text, 'Message'), v.big === true, promptImages(v.images)); return { accepted: true }; }
     if (c.type === 'talk.commands') return { commands: await this.work.commands(p) };
     if (c.type === 'talk.open') {
-      if (this.work.live.has(`${p.id}:talk`)) throw new Error('Claude is still answering here. Wait or press Stop.');
+      if (this.work.chatBusy(p)) throw new Error('Claude is still answering here. Wait or press Stop.');
       const i = (p.talk.past ?? []).findIndex(x => x.id === v.chatId); if (i < 0) throw new Error('That chat is no longer in the history.');
       const [old] = p.talk.past!.splice(i, 1); archiveChat(p.talk, uid());
       Object.assign(p.talk, { sessionId: old.sessionId, contextTokens: old.contextTokens, messages: old.messages }); return;
@@ -195,7 +195,9 @@ export class ControlService {
     }
     if (c.type === 'project.model') {
       if (v.effort !== undefined) { if (!['', 'low', 'medium', 'high', 'xhigh', 'max'].includes(v.effort)) throw new Error('Invalid effort.'); p.effort = v.effort; if (v.model === undefined) return; }
-      p.model = modelId(v.model, 'Chat model'); this.store.event(p, `Chat model: ${p.model}`); return; }
+      p.model = modelId(v.model, 'Chat model');
+      // An effort the new model does not offer goes back to the model's default.
+      const info = this.store.data.modelList?.find(m => m.value === p.model); if (info && p.effort && !info.efforts.includes(p.effort)) p.effort = ''; this.store.event(p, `Chat model: ${p.model}`); return; }
     if (c.type === 'project.settings') {
       if (p.sprints.some(s => ['queued', 'running'].includes(s.state)) || this.runtime.view().some(x => p.sprints.some(s => x.id.startsWith(s.id + ':')))) throw new Error('Wait for active conversations and pause execution before changing settings.');
       const name = textField(v.name, 'Project name', 200), model = textField(v.model, 'Model', 200);

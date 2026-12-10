@@ -129,6 +129,9 @@ export const lastBlock = (text: string, kind: 'ask' | 'plan') => {
 
 export class ControlWork {
   readonly live = new Map<string, AgentSession>();
+  // Chats whose reply is still being finished (tests, change list) after Claude's turn ended.
+  private finishing = new Set<string>();
+  chatBusy(p: ControlProject) { const k = `${p.id}:talk`; return this.live.has(k) || this.finishing.has(k); }
   readonly apps = new Map<string, AppRun>();
   private closed = false;
   constructor(readonly store: ControlStore, private deps: RuntimeDeps = {}, private stateDir = store.dir) {}
@@ -201,14 +204,15 @@ export class ControlWork {
 
   async send(p: ControlProject, text: string, big: boolean, images: PromptImage[] = []) {
     const key = `${p.id}:talk`;
-    if (this.live.has(key)) throw new Error('Claude is still answering here. Wait or press Stop.');
+    if (this.chatBusy(p)) throw new Error('Claude is still answering here. Wait or press Stop.');
     // /clear is JustCode's own: a new, blank chat, like /clear in Claude Code. The old one goes to the history.
     if (/^\/(clear|new)\s*$/.test(text.trim())) {
       archiveChat(p.talk, uid()); p.talk.sessionId = undefined; p.talk.contextTokens = 0;
       this.store.save(); return;
     }
     p.talk.messages.push({ id: uid(), role: 'user', text, at: Date.now(), ...(images.length ? { images: images.length } : {}) }); this.store.save();
-    void this.run(p, text, big, key, images).catch(e => { p.talk.messages.push({ id: uid(), role: 'error', text: String(e.message), at: Date.now() }); this.store.event(p, `Chat: ${e.message}`); });
+    this.finishing.add(key);
+    void this.run(p, text, big, key, images).finally(() => this.finishing.delete(key)).catch(e => { p.talk.messages.push({ id: uid(), role: 'error', text: String(e.message), at: Date.now() }); this.store.event(p, `Chat: ${e.message}`); });
   }
   // Small requests and questions: Claude works in the project folder itself, like Claude Code in a terminal. JustCode
   // records the folder before and after (a Git tree written through a private index, so the user's staging area is
@@ -335,7 +339,7 @@ export class ControlWork {
   async commands(p: ControlProject) {
     // A list from before the /jc:sprint skill existed is refreshed once.
     // Also refreshed when a plugin, skill or command was installed or changed since it was cached.
-    if (p.commands && this.store.data.modelList?.length && Date.now() - p.commands.at < 6 * 3_600_000 && p.commands.list.some(c => c.name === 'jc:sprint') && !setupChangedSince(p.commands.at, p.root)) return p.commands.list;
+    if (p.commands && this.store.data.modelListAt && Date.now() - p.commands.at < 6 * 3_600_000 && p.commands.list.some(c => c.name === 'jc:sprint') && !setupChangedSince(p.commands.at, p.root)) return p.commands.list;
     const bin = this.deps.bin?.() ?? claudeBin(''); if (!bin) return [];
     const session: AgentSession = (this.deps.makeSession ?? ((x: SessionOptions) => new Session(x)))({
       bin, cwd: p.root, sessionId: uid(), resume: false, mode: 'default', model: p.model, isolatedSettings: false, personal: true,
@@ -344,7 +348,8 @@ export class ControlWork {
     try {
       await session.start();
       const list = await Promise.race([session.listCommands?.() ?? Promise.resolve([]), new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 20_000))]);
-      const models = await session.listModels?.().catch(e => { console.error('Model list:', e?.message ?? e); return []; }); this.store.data.modelList = models?.length ? models : this.store.data.modelList ?? [];
+      const models = await Promise.race([session.listModels?.() ?? Promise.resolve([]), new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 15_000))]).catch(e => { console.error('Model list:', e?.message ?? e); return []; });
+      this.store.data.modelListAt = Date.now(); this.store.data.modelList = models?.length ? models : this.store.data.modelList ?? [];
       p.commands = { at: Date.now(), list }; this.store.save(); return list;
     } catch { return p.commands?.list ?? []; } finally { session.kill(); }
   }

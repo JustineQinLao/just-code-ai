@@ -115,7 +115,7 @@ export async function startControlServer(service: ControlService, port: number, 
           if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'JSON required.' });
           if (!trusted && req.headers.origin !== `http://${host}`) return send(res, 403, { error: 'Same-origin request required.' });
           const chunks: Buffer[] = []; let size = 0;
-          for await (const chunk of req) { size += chunk.length; if (size > (authenticated ? 30_000_000 : 1_000_000)) { send(res, 413, { error: 'Request too large.' }); return; } chunks.push(Buffer.from(chunk)); }
+          for await (const chunk of req) { size += chunk.length; if (size > (!authenticated ? 1_000_000 : url.pathname === '/api/command' ? 36_000_000 : 2_000_000)) { send(res, 413, { error: 'Request too large.' }); return; } chunks.push(Buffer.from(chunk)); }
           let body: any; try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return send(res, 400, { error: 'Invalid JSON.' }); }
           if (url.pathname === '/api/bootstrap') {
             const token = typeof body?.token === 'string' ? body.token : '';

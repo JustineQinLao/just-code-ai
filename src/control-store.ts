@@ -67,6 +67,7 @@ export interface Receipt { fingerprint: string; state: 'pending' | 'done' | 'fai
 export interface ControlData {
   version: 1; revision: number;
   // Claude Code's model menu for this account (names, descriptions, effort levels), refreshed with the / menu.
+  modelListAt?: number;
   modelList?: { value: string; name: string; description: string; efforts: string[] }[]; sequence: number; projects: ControlProject[];
   events: ControlEvent[]; receipts: Record<string, Receipt>;
   main: Talk; prompts: SavedPrompt[];
