@@ -312,12 +312,16 @@ test('slash commands: the / menu lists Claude Code commands without a model requ
     await waitFor(() => p.talk.messages.length === 2);
     const o = seen[seen.length - 1];
     assert.equal(o.personal, true); assert.equal(o.isolatedSettings, false);
-    assert.ok(o.tools!.includes('Skill'), 'skills can run');
+    assert.equal(o.tools, undefined, 'quick chat gets every tool, plugin and MCP server, like the Claude Code terminal');
     assert.equal(o.guard!('Skill', { skill: 'review' }), undefined, 'the guard lets skills through');
     const sid = p.talk.sessionId; assert.ok(sid);
     await cmd(s, 'talk.send', id, { text: '/clear' });
     assert.equal(p.talk.sessionId, undefined, 'next message starts a fresh conversation');
-    assert.match(p.talk.messages[p.talk.messages.length - 1].text, /fresh conversation/);
+    assert.equal(p.talk.messages.length, 0, '/clear leaves a blank chat');
+    const old = p.talk.past![0]; assert.ok(old.messages.length > 0 && old.sessionId, 'the old chat is in the history');
+    await cmd(s, 'talk.open', id, { chatId: old.id });
+    assert.equal(p.talk.sessionId, old.sessionId, 'opening a past chat resumes its session');
+    assert.equal(p.talk.past!.length, 0, 'an empty current chat is not kept in the history');
   } finally { await s.close(); f.clean(); }
 });
 

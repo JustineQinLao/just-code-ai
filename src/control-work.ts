@@ -8,7 +8,7 @@ import { spawn, execFile, ChildProcess } from 'child_process';
 import { runPlans } from './control-run';
 import { Session, SessionOptions, TurnEnd, Answer } from './session';
 import { claudeBin, claudeEnv, sessionExists, setupChangedSince } from './claude';
-import { ControlStore, ControlProject, Talk, Job, uid, sprintFromText } from './control-store';
+import { ControlStore, ControlProject, Talk, Job, uid, sprintFromText, archiveChat } from './control-store';
 import { controlGuard, AgentSession, RuntimeDeps } from './control-runtime';
 import { linkSettings } from './control-settings';
 import { ensureCenterPlugin } from './control-skill';
@@ -32,10 +32,11 @@ const SMALL_BIG = [
 ].join('\n');
 
 // Extra tools a project chat has, like Claude Code in a terminal: skills, a to-do list, web search and fetch.
-const CHAT_TOOLS = ['Skill', 'TodoWrite', 'WebSearch', 'WebFetch'];
 
 export function chatGuard(root: string, cwd: string, readOnly: boolean): NonNullable<SessionOptions['guard']> {
-  return controlGuard(root, cwd, readOnly, CHAT_TOOLS);
+  // Quick chat works like the Claude Code terminal: every tool, plugin and MCP server the user has. Tools outside the
+  // auto-approved list still ask first; the Git, .justcode and process guards still apply.
+  return controlGuard(root, cwd, readOnly, 'any');
 }
 
 export { linkSettings } from './control-settings';
@@ -154,7 +155,7 @@ export class ControlWork {
     const session: AgentSession = (this.deps.makeSession ?? ((x: SessionOptions) => new Session(x)))({
       // personal: the user's own Claude setup (their commands, skills, plugins, CLAUDE.md) like the Claude Code terminal.
       bin, cwd: o.cwd, sessionId: o.talk.sessionId, resume: !fresh, mode: 'default', model: o.model, effort: o.effort || undefined, isolatedSettings: !o.personal, personal: o.personal,
-      tools: [...(o.readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash']), ...(o.personal ? CHAT_TOOLS : [])],
+      tools: o.readOnly ? ['Read', 'Glob', 'Grep', ...(o.personal ? ['Skill', 'TodoWrite', 'WebSearch', 'WebFetch'] : [])] : o.personal ? undefined : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'], subagents: o.personal && !o.readOnly,
       allowed: o.readOnly ? ['Read', 'Glob', 'Grep'] : o.anyCommand ? ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)'],
       rules: () => [], env: claudeEnv(), idleMs: 60_000, label: o.label, readOnly: o.readOnly, guard: o.guard, addDirs: o.addDirs, append: o.append, plugins: o.plugins,
     });
@@ -199,10 +200,9 @@ export class ControlWork {
   async send(p: ControlProject, text: string, big: boolean) {
     const key = `${p.id}:talk`;
     if (this.live.has(key)) throw new Error('Claude is still answering here. Wait or press Stop.');
-    // /clear is JustCode's own: a fresh conversation next time (the old messages stay visible here).
+    // /clear is JustCode's own: a new, blank chat, like /clear in Claude Code. The old one goes to the history.
     if (/^\/(clear|new)\s*$/.test(text.trim())) {
-      p.talk.sessionId = undefined; p.talk.contextTokens = 0;
-      p.talk.messages.push({ id: uid(), role: 'user', text, at: Date.now() }, { id: uid(), role: 'assistant', text: 'Started a fresh conversation. Claude no longer remembers the messages above.', at: Date.now() });
+      archiveChat(p.talk, uid()); p.talk.sessionId = undefined; p.talk.contextTokens = 0;
       this.store.save(); return;
     }
     p.talk.messages.push({ id: uid(), role: 'user', text, at: Date.now() }); this.store.save();

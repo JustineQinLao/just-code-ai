@@ -373,11 +373,17 @@
     const kt = n => n >= 1000 ? Math.round(n / 1000) + 'k' : String(n);
     const pop = open ? `<div class="popover" role="menu" aria-label="Chat memory"><b class="sm">Chat memory</b><span class="sm muted">${used ? `${kt(used)} of ${kt(W)} used (${Math.round(f * 100)}%). Claude compacts by itself when it gets full, like Claude Code.` : 'Nothing remembered yet.'}</span>
       <button type="button" class="popt" role="menuitem" data-act="say" data-scope="${p.id}" data-text="/compact" ${busy || !used ? 'disabled' : ''}><span class="grow"><b>Compact</b><span class="sm muted">Claude keeps a short summary and frees memory.</span></span></button>
-      <button type="button" class="popt" role="menuitem" data-act="say" data-scope="${p.id}" data-text="/clear" ${busy ? 'disabled' : ''}><span class="grow"><b>New session</b><span class="sm muted">Start fresh. Messages stay visible here.</span></span></button></div>` : '';
+      <button type="button" class="popt" role="menuitem" data-act="say" data-scope="${p.id}" data-text="/clear" ${busy ? 'disabled' : ''}><span class="grow"><b>New session</b><span class="sm muted">A blank chat. Claude forgets this one.</span></span></button></div>` : '';
     return `<span class="popwrap"><button type="button" class="btn g icon ring ${k}" data-act="ctx-menu" data-key="${key}" aria-haspopup="menu" aria-expanded="${open}" aria-label="Chat memory ${Math.round(f * 100)}% full" title="Chat memory: ${kt(used)} of ${kt(W)}"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="var(--line)" stroke-width="3"/><circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray="${(f * C).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 10 10)"/></svg></button>${pop}</span>`;
   }
+  // Past chats of this project, newest first: open one to continue it (the current chat goes to the history).
+  function historyMenu(p) {
+    const past = p.talk.past || [], key = 'hist-' + p.id, open = menu === key, busy = !!liveOf(p.id + ':talk');
+    const pop = open ? `<div class="popover" role="menu" aria-label="Chat history"><b class="sm">Chat history</b>${past.length ? past.map(c => `<button type="button" class="popt" role="menuitem" data-act="chat-open" data-p="${p.id}" data-chat="${c.id}" ${busy ? 'disabled' : ''}><span class="grow"><b>${esc(c.title)}</b><span class="sm muted">${new Date(c.at).toLocaleString()} · ${c.messages.length} messages</span></span></button>`).join('') : '<span class="sm muted">No past chats yet. Press + to start a new one; this one stays here.</span>'}</div>` : '';
+    return `<span class="popwrap"><button type="button" class="btn g icon" data-act="ctx-menu" data-key="${key}" aria-haspopup="menu" aria-expanded="${open}" aria-label="Chat history" title="Chat history">🕘</button>${pop}</span>`;
+  }
   function drawer(p) {
-    return `<aside class="drawer" aria-label="Quick chat"><div class="dhead"><div class="col grow"><b>Quick chat</b><span class="sm muted">Small fixes right in your folder${p.branch ? ` on ⎇ ${esc(p.branch)}` : ''}. Undo anytime.</span></div>${contextRing(p)}${permButton(p)}<button type="button" class="btn g" data-act="drawer-close" aria-label="Close chat">✕</button></div>
+    return `<aside class="drawer" aria-label="Quick chat"><div class="dhead"><div class="col grow"><b>Quick chat</b><span class="sm muted">Small fixes right in your folder${p.branch ? ` on ⎇ ${esc(p.branch)}` : ''}. Undo anytime.</span></div>${contextRing(p)}<button type="button" class="btn g icon" data-act="say" data-scope="${p.id}" data-text="/clear" ${liveOf(p.id + ':talk') ? 'disabled' : ''} aria-label="New chat" title="New chat">+</button>${historyMenu(p)}${permButton(p)}<button type="button" class="btn g" data-act="drawer-close" aria-label="Close chat">✕</button></div>
       <div class="msgs" id="msgs">${p.talk.messages.length ? bubbles(p.talk, p) : `<div class="empty"><h2>Quick fixes for ${esc(p.name)}</h2><p class="muted">Small requests are done right away in your folder and can be undone. For bigger work, start a sprint.</p></div>`}${liveBubble(p.id + ':talk')}</div>${composer(p.id, p)}</aside>`;
   }
   function viewBoard(p) {
@@ -548,6 +554,7 @@
           f => command('settings.models', { plan: f.get('plan'), build: f.get('build'), review: f.get('review') }));
         return;
       }
+      if (act === 'chat-open') { menu = ''; await command('talk.open', { chatId: d.chat }, d.p); return; }
       if (act === 'ctx-menu') { menu = menu === d.key ? '' : d.key; render(); return; }
       if (act === 'prompts-menu') { menu = menu === d.key ? '' : d.key; render(); document.querySelector('.ppop .popt')?.focus(); return; }
       if (act === 'perm-menu') { menu = menu === d.p ? '' : d.p; render(); document.querySelector('.popt.on')?.focus(); return; }

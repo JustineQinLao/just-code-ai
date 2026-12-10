@@ -34,7 +34,15 @@ export interface ControlNote {
   history: { body: string; title: string; at: number }[];
 }
 export interface TalkMessage { id: string; role: 'user' | 'assistant' | 'error'; text: string; at: number; jobId?: string; sprintId?: string }
-export interface Talk { sessionId?: string; contextTokens?: number; messages: TalkMessage[] }
+export interface PastChat { id: string; title: string; at: number; sessionId?: string; contextTokens?: number; messages: TalkMessage[] }
+export interface Talk { sessionId?: string; contextTokens?: number; messages: TalkMessage[]; past?: PastChat[] }
+// Keeps the current chat in the history (newest first, at most 20) so the user can go back to it.
+export function archiveChat(t: Talk, id: string) {
+  if (!t.messages.length) return;
+  const first = t.messages.find(m => m.role === 'user')?.text ?? 'Chat';
+  t.past = [{ id, title: first.replace(/\s+/g, ' ').trim().slice(0, 80), at: t.messages[t.messages.length - 1].at, sessionId: t.sessionId, contextTokens: t.contextTokens, messages: t.messages }, ...(t.past ?? [])].slice(0, 20);
+  t.sessionId = undefined; t.contextTokens = 0; t.messages = [];
+}
 export interface Job {
   id: string; request: string; big: boolean; state: 'working' | 'ready' | 'applied' | 'undone';
   // direct: made in the project folder itself (base/head are folder trees, nothing is committed).

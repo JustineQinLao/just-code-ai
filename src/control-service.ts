@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { ControlStore, ControlProject, ControlSprint, ControlTask, ControlNote, textField, uid, validateTasks, contextFor, stableContext, planFromText, modelId } from './control-store';
+import { ControlStore, ControlProject, ControlSprint, ControlTask, ControlNote, textField, uid, validateTasks, contextFor, stableContext, planFromText, modelId, archiveChat } from './control-store';
 import { ControlRuntime, RuntimeDeps } from './control-runtime';
 import { ControlWork, onPath } from './control-work';
 import { runPlans, RunPlan } from './control-run';
@@ -138,6 +138,12 @@ export class ControlService {
     const p = this.store.project(c.projectId);
     if (c.type === 'talk.send') { if (!fs.existsSync(p.root)) throw new Error('Project folder not found.'); await this.work.send(p, textField(v.text, 'Message'), v.big === true); return { accepted: true }; }
     if (c.type === 'talk.commands') return { commands: await this.work.commands(p) };
+    if (c.type === 'talk.open') {
+      if (this.work.live.has(`${p.id}:talk`)) throw new Error('Claude is still answering here. Wait or press Stop.');
+      const i = (p.talk.past ?? []).findIndex(x => x.id === v.chatId); if (i < 0) throw new Error('That chat is no longer in the history.');
+      const [old] = p.talk.past!.splice(i, 1); archiveChat(p.talk, uid());
+      Object.assign(p.talk, { sessionId: old.sessionId, contextTokens: old.contextTokens, messages: old.messages }); return;
+    }
     if (c.type === 'talk.stop') { this.work.stop(`${p.id}:talk`); return; }
     if (c.type === 'project.permission') { if (!['ask', 'auto', 'read'].includes(v.mode)) throw new Error('Unknown permission.'); p.permission = v.mode; this.store.event(p, `Permission: ${v.mode}`); return; }
     if (c.type.startsWith('job.')) {

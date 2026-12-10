@@ -28,13 +28,13 @@ function resolvedFile(file: string) {
 
 // This is a tool-scope guard, not an OS sandbox. Repositories and their approved
 // test scripts are trusted. All unknown shell commands still need SDK permission.
-export function controlGuard(root: string, cwd: string, readOnly: boolean, extraTools: string[] = []) {
+export function controlGuard(root: string, cwd: string, readOnly: boolean, extraTools: string[] | 'any' = []) {
   return (tool: string, input: Record<string, unknown>): string | undefined => {
     const pol = loadPolicy(root);
     if (pol.errors.length) return `Invalid project policy: ${pol.errors.join('; ')}`;
     const violation = violations(pol.policy, tool, input, cwd);
     if (violation) return violation;
-    if (![...['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'AskUserQuestion'], ...extraTools].includes(tool)) return 'This tool is not enabled for the sprint.';
+    if (extraTools !== 'any' && ![...['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'AskUserQuestion'], ...extraTools].includes(tool)) return 'This tool is not enabled for the sprint.';
     if (readOnly && ['Write', 'Edit', 'Bash'].includes(tool)) return 'Sprint planning/review is read-only; use Read, Glob and Grep.';
     const file = input.file_path ?? input.path;
     if (typeof file === 'string') {
