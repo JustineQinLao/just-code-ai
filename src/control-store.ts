@@ -31,6 +31,8 @@ export interface Conversation {
 export interface ControlSprint {
   id: string; name: string; goal: string; acceptance: string; revision: number; approvedRevision?: number;
   state: 'draft' | 'queued' | 'running' | 'paused' | 'blocked' | 'ready' | 'merged';
+  // One Claude session builds every task of the sprint, so later tasks remember earlier ones (Claude compacts it when full).
+  buildSession?: string;
   tasks: ControlTask[]; chat: Conversation; branch?: string; worktree?: string; target: string;
   baseHead?: string; verifiedHead?: string; verifiedTarget?: string; mergeHead?: string;
   phase?: string; error?: string; checks: CheckResult[]; review?: string;

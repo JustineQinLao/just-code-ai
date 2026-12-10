@@ -275,7 +275,7 @@ export class ControlRuntime {
       this.ensureRunning(s); if (task.state === 'verified') continue;
       const label = `Task ${n + 1}`;
       task.state = 'working'; task.stuck = false; task.startHead ??= await g.git(s.worktree, ['rev-parse', 'HEAD']);
-      task.sessionId ??= uid(); s.phase = `Implementing: ${task.title}`; this.store.save();
+      s.buildSession ??= uid(); task.sessionId = s.buildSession; s.phase = `Implementing: ${task.title}`; this.store.save();
       // The user's guidance after a stuck task leads the next tries.
       let feedback = task.hint ? `Guidance from the user: ${task.hint}` : '';
       const step = (x: ControlTask['step']) => { task.step = x; task.stepAt = Date.now(); };
@@ -286,7 +286,7 @@ export class ControlRuntime {
         // The last round thinks harder: the first two did not get there.
         const r = await this.turn(p, s, `${s.id}:build`, s.worktree,
           `${contextFor(p, s)}\nCurrent task: ${task.title}\nDone when: ${task.acceptance}\nImplement only this task. Preserve prior verified tasks. End with a concise factual handoff. Do not commit.${C.checksFor(s.worktree!, p.checks).length ? '' : '\nThis sprint folder cannot run the project\'s tests or services (no test command, no Docker or dev servers). Do not spend time trying; write the code and any tests carefully instead.'}\n${feedback}`, false, task.sessionId, round === 2 ? 'medium' : 'low');
-        task.sessionId = r.sessionId; task.handoff = r.text.slice(-6000); this.ensureRunning(s);
+        s.buildSession = task.sessionId = r.sessionId; task.handoff = r.text.slice(-6000); this.ensureRunning(s);
         tr.notes = r.text.trim().length > 1500 ? r.text.trim().slice(0, 1500) + '…' : r.text.trim(); tr.files = await changedFiles(s.worktree, task.startHead);
         step('checks'); s.phase = 'Running tests'; this.store.save();
         const ok = await this.verify(p, s, controller.signal);
@@ -322,7 +322,7 @@ export class ControlRuntime {
     let head = '', feedback = '', passed = false;
     for (let attempt = 0; attempt < 3; attempt++) {
       if (feedback) {
-        await this.turn(p, s, `${s.id}:build`, s.worktree, `${contextFor(p, s)}\nRepair the final sprint candidate without expanding scope. Do not commit.\n${feedback}`, false, undefined, attempt === 2 ? 'medium' : 'low');
+        await this.turn(p, s, `${s.id}:build`, s.worktree, `${contextFor(p, s)}\nRepair the final sprint candidate without expanding scope. Do not commit.\n${feedback}`, false, s.buildSession, attempt === 2 ? 'medium' : 'low');
         await this.checkpoint(p, s, 'address final sprint verification');
       }
       if (!await this.verify(p, s, controller.signal)) { feedback = s.checks.filter(x => !x.ok).map(x => `${x.cmd}\n${x.tail}`).join('\n'); continue; }
