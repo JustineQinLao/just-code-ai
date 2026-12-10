@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { ControlStore, ControlProject, ControlSprint, ControlNote, textField, uid, validateTasks, contextFor, stableContext } from './control-store';
+import { ControlStore, ControlProject, ControlSprint, ControlTask, ControlNote, textField, uid, validateTasks, contextFor, stableContext } from './control-store';
 import { ControlRuntime, RuntimeDeps } from './control-runtime';
 import { ControlWork, onPath } from './control-work';
 import { runPlans, RunPlan } from './control-run';
@@ -91,6 +91,15 @@ export class ControlService {
       if (s.state === 'running' || s.state === 'queued') this.runtime.pause(p, s);
       s.approvedRevision = undefined; s.verifiedHead = undefined; s.verifiedTarget = undefined; s.state = 'draft'; s.revision++;
     }
+  }
+  // Planning chat turn; a reply with a plan replaces the tasks while nothing has run yet.
+  private planChat(p: ControlProject, s: ControlSprint, text: string) {
+    void this.runtime.chat(p, s, text).then(() => {
+      const last = [...s.chat.messages].reverse().find(m => m.role === 'assistant'), tasks = last && planFromText(last.text);
+      if (!tasks || !p.sprints.includes(s) || s.tasks.some(t => t.state !== 'todo') || ['queued', 'running', 'merged'].includes(s.state)) return;
+      s.tasks = tasks; s.state = 'draft'; s.approvedRevision = undefined; s.revision++;
+      this.store.event(p, `Claude planned ${tasks.length} task${tasks.length === 1 ? '' : 's'}`, s);
+    }).catch(e => this.store.event(p, `Chat: ${e.message}`, s));
   }
   private editable(s: ControlSprint, revision: number | undefined) {
     if (revision !== s.revision) throw new Error('The plan changed. Refresh and try again.');
@@ -189,6 +198,20 @@ export class ControlService {
       const s = this.store.createSprint(p, textField(v.name, 'Sprint name', 300), textField(v.goal, 'Goal'), target, textField(v.acceptance, 'Acceptance criteria'));
       return { sprintId: s.id };
     }
+    if (c.type === 'sprint.new') {
+      const goal = textField(v.goal, 'Goal'), name = goal.split('\n')[0].trim().slice(0, 60) || 'Sprint';
+      const sp = this.store.createSprint(p, name, goal, await g.currentBranch(p.root), goal);
+      this.planChat(p, sp, `Plan this sprint as ordered tasks, each small enough for one build-and-review round.\nGoal: ${goal}`);
+      return { sprintId: sp.id };
+    }
+    if (c.type === 'project.sprintFromChat') {
+      const msgs = p.talk.messages, at = msgs.map(m => m.role === 'assistant' && !!planFromText(m.text)).lastIndexOf(true);
+      if (at < 0) throw new Error('There is no plan in this chat yet. Ask Claude for one first.');
+      const goal = [...msgs.slice(0, at)].reverse().find(m => m.role === 'user')?.text.trim() || 'Sprint from chat';
+      const sp = this.store.createSprint(p, goal.split('\n')[0].slice(0, 60), goal, await g.currentBranch(p.root), goal);
+      sp.tasks = planFromText(msgs[at].text)!; sp.revision++; this.store.event(p, `Sprint made from the chat plan (${sp.tasks.length} tasks)`, sp);
+      return { sprintId: sp.id };
+    }
     if (c.type === 'legacy.list') {
       const file = path.join(p.root, '.justcode', 'board.json');
       if (!fs.existsSync(file)) return { sprints: [] };
@@ -208,7 +231,7 @@ export class ControlService {
     if (c.type === 'sprint.chat') {
       const text = textField(v.text, 'Message');
       if (this.runtime.live.has(`${s.id}:chat`)) throw new Error('The sprint conversation is still responding.');
-      void this.runtime.chat(p, s, text).catch(e => this.store.event(p, `Chat: ${e.message}`, s)); return { accepted: true };
+      this.planChat(p, s, text); return { accepted: true };
     }
     if (c.type === 'sprint.context') return { text: contextFor(p, s) };
     if (c.type === 'sprint.pause') { this.runtime.pause(p, s); return; }
@@ -240,11 +263,26 @@ export class ControlService {
       if (s.tasks.some(t => t.state !== 'todo')) throw new Error('This sprint already has checkpoints. Add a follow-up task instead of replacing its history.');
       this.editable(s, c.revision); s.tasks = tasks; this.store.event(p, 'Draft plan updated; approval required', s); return;
     }
+    if (c.type === 'sprint.task.edit' || c.type === 'sprint.task.remove') {
+      const t = s.tasks.find(x => x.id === v.taskId); if (!t) throw new Error('Unknown task.');
+      if (s.state !== 'draft' || t.state !== 'todo') throw new Error('Tasks can be changed only while planning, before the sprint runs.');
+      const title = c.type === 'sprint.task.edit' ? textField(v.title, 'Task title', 300) : '', acceptance = c.type === 'sprint.task.edit' ? textField(v.acceptance, 'Task acceptance') : '';
+      this.editable(s, c.revision);
+      if (c.type === 'sprint.task.edit') Object.assign(t, { title, acceptance });
+      else { s.tasks = s.tasks.filter(x => x !== t); s.tasks.forEach((x, i) => { x.dependsOn = i ? [s.tasks[i - 1].id] : []; }); }
+      this.store.event(p, c.type === 'sprint.task.edit' ? `Task changed: ${title}` : `Task removed: ${t.title}`, s); return;
+    }
+    if (c.type === 'sprint.delete') {
+      if (s.state === 'running' || s.state === 'queued') throw new Error('Pause the sprint before deleting it.');
+      if (s.worktree) { await g.git(p.root, ['worktree', 'remove', '--force', s.worktree]).catch(() => ''); fs.rmSync(s.worktree, { recursive: true, force: true }); await g.git(p.root, ['worktree', 'prune']).catch(() => ''); }
+      if (s.branch) await g.git(p.root, ['branch', '-D', s.branch]).catch(() => '');
+      p.sprints = p.sprints.filter(x => x !== s); this.store.event(p, `Deleted sprint: ${s.name}`); return;
+    }
     if (c.type === 'sprint.task.add') {
       const task = { id: uid(), title: textField(v.title, 'Task title', 300), acceptance: textField(v.acceptance, 'Task acceptance'), dependsOn: s.tasks.length ? [s.tasks[s.tasks.length - 1].id] : [], state: 'todo' as const };
       this.editable(s, c.revision); s.tasks.push(task); this.store.event(p, 'Follow-up task added; plan approval required', s); return;
     }
-    if (c.type === 'sprint.approve') {
+    if (c.type === 'sprint.approve' || c.type === 'sprint.run') {
       if (s.revision !== c.revision || ['running', 'queued', 'merged'].includes(s.state)) throw new Error('Plan changed or sprint is already executing.');
       validateTasks(s.tasks); contextFor(p, s);
       s.approvedRevision = s.revision; s.error = undefined;
@@ -256,4 +294,15 @@ export class ControlService {
     throw new Error('Unknown command.');
   }
   async close() { this.work.close(); await this.runtime.close(); }
+}
+
+// Tasks from a ```justcode-plan block: strings or {title, acceptance}, run in order.
+export function planFromText(text: string): ControlTask[] | undefined {
+  let rows: unknown; try { rows = JSON.parse(/```justcode-plan\s*([\s\S]*?)```/.exec(text)?.[1] ?? 'null'); } catch { return undefined; }
+  if (!Array.isArray(rows)) return undefined;
+  const tasks: ControlTask[] = rows.slice(0, 100).map((r: any) => typeof r === 'string' ? { title: r, acceptance: r } : { title: r?.title, acceptance: r?.acceptance || r?.title })
+    .filter(r => typeof r.title === 'string' && r.title.trim())
+    .map(r => ({ id: uid(), title: String(r.title).trim().slice(0, 300), acceptance: String(r.acceptance).trim().slice(0, 4000), dependsOn: [], state: 'todo' as const }));
+  tasks.forEach((t, i) => { if (i) t.dependsOn = [tasks[i - 1].id]; });
+  return tasks.length ? tasks : undefined;
 }

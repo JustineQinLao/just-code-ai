@@ -286,3 +286,55 @@ test('a sprint runs without test commands or a budget, links .env, records task 
     assert.match(controlGuard(f.root,f.root,false)('Bash',{command:'docker compose down'})!,/Run app/);
   } finally {await service.close();f.clean();}
 });
+
+// Planning replies with a plan; build and review behave like FakeSession.
+class PlanSession extends FakeSession {
+  async start(prompt = '') {
+    if (this.options.readOnly && !prompt.includes('justcode-review')) {
+      const text = /no plan please/.test(prompt) ? 'I need to know which tiers you mean.' : 'Here is the plan.\n```justcode-plan\n[{"title":"Add tier table","acceptance":"table exists"},"Show tiers"]\n```';
+      setImmediate(() => this.emit('turn', { ok: true, text, sessionId: this.options.sessionId })); return;
+    }
+    return super.start(prompt);
+  }
+}
+const send = (s: ControlService, type: string, projectId: string, sprintId?: string, payload: Record<string, unknown> = {}, revision?: number) => s.command({ commandId: uid(), type, projectId, sprintId, revision, payload });
+
+test('a new sprint is planned by Claude, edited, run and merged; deleting cleans up', async () => {
+  const f=await fixture(), service=new ControlService(path.join(f.dir,'state'),{bin:()=>'/fake/claude',makeSession:o=>new PlanSession(o)});
+  try {
+    const p=await project(service,f.root), base=await g.git(f.root,['rev-parse','HEAD']);
+    const { sprintId } = await send(service,'sprint.new',p.id,undefined,{goal:'Add price tiers\nwith a page'}) as any;
+    const s=service.store.sprint(p,sprintId);
+    assert.equal(s.name,'Add price tiers');assert.equal(s.target,'main');
+    await waitFor(()=>s.tasks.length===2);
+    assert.deepEqual(s.tasks.map(t=>[t.title,t.acceptance]),[['Add tier table','table exists'],['Show tiers','Show tiers']]);assert.equal(s.state,'draft');
+    await send(service,'sprint.task.edit',p.id,s.id,{taskId:s.tasks[1].id,title:'Show tiers page',acceptance:'page lists tiers'},s.revision);
+    assert.equal(s.tasks[1].title,'Show tiers page');
+    await send(service,'sprint.task.add',p.id,s.id,{title:'Extra',acceptance:'extra'},s.revision);
+    await send(service,'sprint.task.remove',p.id,s.id,{taskId:s.tasks[2].id},s.revision);assert.equal(s.tasks.length,2);
+    await send(service,'sprint.run',p.id,s.id,{},s.revision);
+    await waitFor(()=>['ready','blocked'].includes(s.state));assert.equal(s.state,'ready',s.error);
+    await assert.rejects(send(service,'sprint.task.edit',p.id,s.id,{taskId:s.tasks[0].id,title:'x',acceptance:'y'},s.revision),/only while planning/);
+    await send(service,'sprint.merge',p.id,s.id,{head:s.verifiedHead,target:s.verifiedTarget});
+    assert.equal(s.state,'merged');assert.notEqual(await g.git(f.root,['rev-parse','HEAD']),base);
+    const wt=s.worktree!;
+    await send(service,'sprint.delete',p.id,s.id);
+    assert.equal(p.sprints.length,0);assert.equal(fs.existsSync(wt),false);
+    assert.equal(await g.git(f.root,['branch','--list','jc/control-*']),'');
+  } finally {await service.close();f.clean();}
+});
+
+test('a reply without a plan leaves the sprint planning; a chat plan becomes a sprint', async () => {
+  const f=await fixture(), service=new ControlService(path.join(f.dir,'state'),{bin:()=>'/fake/claude',makeSession:o=>new PlanSession(o)});
+  try {
+    const p=await project(service,f.root);
+    const { sprintId } = await send(service,'sprint.new',p.id,undefined,{goal:'Tiers, no plan please'}) as any;
+    const s=service.store.sprint(p,sprintId);
+    await waitFor(()=>s.chat.messages.some(m=>m.role==='assistant'));
+    assert.equal(s.tasks.length,0);assert.equal(s.state,'draft');
+    p.talk.messages.push({id:uid(),role:'user',text:'Build billing',at:1},{id:uid(),role:'assistant',text:'Plan:\n```justcode-plan\n["Step one","Step two"]\n```',at:2});
+    const made = await send(service,'project.sprintFromChat',p.id) as any;
+    const c=service.store.sprint(p,made.sprintId);
+    assert.equal(c.goal,'Build billing');assert.deepEqual(c.tasks.map(t=>t.title),['Step one','Step two']);assert.equal(c.state,'draft');
+  } finally {await service.close();f.clean();}
+});
