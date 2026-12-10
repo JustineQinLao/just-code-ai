@@ -66,6 +66,7 @@ export interface SessionOptions {
   env: Record<string, string>;
   idleMs: number;
   personal?: boolean;         // also load the user's own Claude setup (plugins, skills, MCP, memory)
+  fullPrompt?: boolean;       // Claude Code's whole system prompt, with working directory, git status and auto-memory (like the terminal)
   approveAll?: boolean;       // "Allow everything": every tool call is approved without asking (the guard still applies); questions still reach the user
   chrome?: boolean;           // Claude in Chrome (`claude --chrome`): the session can drive your Chrome through the extension
   plugins?: string[];         // plugin folders to load even in a lean session (e.g. superpowers)
@@ -177,7 +178,7 @@ export class Session {
       cwd: o.cwd,
       pathToClaudeCodeExecutable: o.bin,
       env: { ...o.env, ...OUTPUT_CAPS, ...(o.subagents ? { CLAUDE_CODE_SUBAGENT_MODEL: 'haiku' } : {}) },
-      systemPrompt: systemPrompt(o.append ?? TASK_APPEND),
+      systemPrompt: { ...systemPrompt(o.append ?? TASK_APPEND), ...(o.fullPrompt ? { excludeDynamicSections: false } : {}) },
       permissionMode: o.mode as Sdk.PermissionMode,
       // Lets the user switch a running task to Bypass permissions; it does not turn that mode on by itself.
       allowDangerouslySkipPermissions: true,

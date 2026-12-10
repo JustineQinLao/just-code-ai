@@ -165,3 +165,9 @@ body.with-split #rail{width:220px}
 .qopt.on{border-color:var(--primary);background:var(--primary-soft);box-shadow:0 0 0 1px var(--primary)}
 .qprev{white-space:pre-wrap;font-size:12px;background:var(--surface2);border-radius:6px;padding:6px 8px;margin:4px 0 0;max-height:220px;overflow:auto;width:100%}.dot[data-effort=""]::after{width:7px;height:7px;background:none;border:1.5px solid var(--ink2)}
 @media (max-width:760px){.popover{max-height:70vh;overflow:auto}}
+.act{display:flex;flex-direction:column;gap:4px;margin-top:6px;padding:8px 10px;background:var(--surface2);border-radius:8px}
+.actl{margin:0;padding-left:16px;font-size:12.5px;color:var(--ink2);display:flex;flex-direction:column;gap:2px}.actl li{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tcard.stuck{border-color:var(--bad);box-shadow:0 0 0 1px var(--bad)}.stuckp textarea{margin:4px 0}.stuckp .grow{display:flex;flex-direction:column;gap:4px}
+.tries{display:flex;flex-direction:column;gap:6px}.try{border:1px solid var(--line);border-radius:10px;padding:8px 10px}.try summary{cursor:pointer;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.try .files{margin:2px 0 6px;padding-left:16px}.timeline summary{cursor:pointer}.tl{margin:8px 0 0;padding-left:16px;display:flex;flex-direction:column;gap:4px;font-size:13px}
+.act{min-width:0;overflow:hidden}.actl{min-width:0}.act.wait{background:var(--flag-soft)}

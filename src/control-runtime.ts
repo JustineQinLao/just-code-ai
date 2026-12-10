@@ -3,7 +3,7 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import { Session, SessionOptions, TurnEnd, Answer, PromptImage, ChatModel } from './session';
 import { claudeBin, claudeEnv, sessionExists } from './claude';
-import { ControlStore, ControlProject, ControlSprint, contextFor, stableContext, progressContext, validateTasks, uid, effortFor } from './control-store';
+import { ControlStore, ControlProject, ControlSprint, ControlTask, TaskTry, contextFor, stableContext, progressContext, validateTasks, uid, effortFor } from './control-store';
 import * as g from './git';
 import * as C from './checks';
 import { loadPolicy, violations } from './policy';
@@ -29,6 +29,13 @@ function resolvedFile(file: string) {
 
 // This is a tool-scope guard, not an OS sandbox. Repositories and their approved
 // test scripts are trusted. All unknown shell commands still need SDK permission.
+// Files a task changed so far in the sprint folder (tracked and new), against where the task started.
+async function changedFiles(wt: string, base?: string) {
+  if (!base) return [];
+  const tracked = (await g.git(wt, ['diff', '--numstat', base]).catch(() => '')).split('\n').filter(Boolean).map(l => { const [a, d, ...f] = l.split('\t'); return { file: f.join('\t'), add: Number(a) || 0, del: Number(d) || 0 }; });
+  const added = (await g.git(wt, ['ls-files', '--others', '--exclude-standard']).catch(() => '')).split('\n').filter(Boolean).map(file => { let add = 0; try { const b = fs.readFileSync(path.join(wt, file)); add = b.length > 2_000_000 ? 0 : b.toString('utf8').split('\n').filter((l, i, a) => l || i < a.length - 1).length; } catch { /* unreadable */ } return { file, add, del: 0 }; });
+  return [...tracked, ...added].slice(0, 60);
+}
 export function controlGuard(root: string, cwd: string, readOnly: boolean, extraTools: string[] | 'any' = []) {
   return (tool: string, input: Record<string, unknown>): string | undefined => {
     const pol = loadPolicy(root);
@@ -109,7 +116,7 @@ export class ControlRuntime {
       bin, cwd, sessionId: id, resume: !!sessionId && this.hasSession(cwd, id), mode: 'default',
       // The user's own Claude setup (skills, plugins, MCP servers, Claude in Chrome, claude.ai artifacts), like the quick chat.
       // Built-in tools stay limited (read-only steps cannot edit); other tools ask first unless allowed.
-      model, effort: effortFor(this.store.data.modelList, model, effort), isolatedSettings: false, personal: true, chrome: !readOnly, subagents: !readOnly, tools: readOnly ? ['Read', 'Glob', 'Grep', 'AskUserQuestion', 'Skill', 'WebSearch', 'WebFetch'] : undefined,
+      model, effort: effortFor(this.store.data.modelList, model, effort), isolatedSettings: false, personal: true, chrome: !readOnly, subagents: !readOnly, fullPrompt: true, tools: readOnly ? ['Read', 'Glob', 'Grep', 'AskUserQuestion', 'Skill', 'WebSearch', 'WebFetch'] : undefined,
       allowed: readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)', ...READ_ONLY_SHELL],
       rules: () => [], env: { ...claudeEnv(), CLAUDE_CODE_ARTIFACT: '1' }, idleMs: 60_000, label: `${p.name} / ${s.name}`, readOnly,
       guard: controlGuard(p.root, cwd, readOnly, 'any'),
@@ -189,6 +196,28 @@ export class ControlRuntime {
       return;
     }
   }
+  // The user's choice for a task that three tries did not get through. Every choice except stop resumes the sprint.
+  async unstick(p: ControlProject, s: ControlSprint, t: ControlTask, action: string, o: { hint?: string; title?: string; acceptance?: string }) {
+    const n = s.tasks.indexOf(t) + 1;
+    if (action === 'retry') {
+      if (o.title) t.title = o.title; if (o.acceptance) t.acceptance = o.acceptance;
+      t.hint = o.hint?.trim() || t.hint; t.issues = undefined;
+      this.store.event(p, `You asked for 3 more tries on task ${n}${t.hint ? ` with a hint` : ''}${o.title || o.acceptance ? ' (task edited)' : ''}`, s);
+    } else if (action === 'accept') {
+      if (!s.worktree) throw new Error('The sprint folder is missing.');
+      s.state = 'running'; try { t.endHead = await this.checkpoint(p, s, `${t.title} (accepted by you)`); } finally { s.state = 'blocked'; }
+      Object.assign(t, { state: 'verified', outcome: 'accepted', step: undefined, issues: undefined });
+      this.store.event(p, `You accepted task ${n} as it is`, s);
+    } else if (action === 'skip') {
+      if (!s.worktree || !t.startHead) throw new Error('The sprint folder is missing.');
+      // Tasks run in order, so everything since this task started is its own work: undo it.
+      await g.git(s.worktree, ['reset', '--hard', t.startHead]); await g.git(s.worktree, ['clean', '-fd']);
+      Object.assign(t, { state: 'verified', outcome: 'skipped', step: undefined, issues: undefined, endHead: t.startHead });
+      this.store.event(p, `You skipped task ${n}; its changes were undone`, s);
+    } else throw new Error('Unknown choice.');
+    t.stuck = false; s.revision++; s.approvedRevision = s.revision; s.error = undefined;
+    this.queue(p, s);
+  }
   // Claude or the runner is still doing something in this sprint (also right after Pause, while it stops).
   busy(s: ControlSprint) { return this.working === s.id || [...this.live.keys()].some(k => k.startsWith(s.id + ':')); }
   private ensureRunning(s: ControlSprint) { if (s.state !== 'running' || this.closed) throw new Error('Sprint paused.'); }
@@ -242,30 +271,45 @@ export class ControlRuntime {
     // Settings first: setup steps such as prisma generate read .env.
     linkSettings(p.root, s.worktree);
     if (!await settleSetup(s.worktree, () => C.setupFolder(p.root, s.worktree!, 'auto', claudeEnv(), msg => { s.phase = msg.slice(0, 250); this.emit(); }))) throw new Error('Sprint dependency setup failed. Inspect setup output before resuming.');
-    for (const task of s.tasks) {
+    for (const [n, task] of s.tasks.entries()) {
       this.ensureRunning(s); if (task.state === 'verified') continue;
-      task.state = 'working'; task.startHead ??= await g.git(s.worktree, ['rev-parse', 'HEAD']);
+      const label = `Task ${n + 1}`;
+      task.state = 'working'; task.stuck = false; task.startHead ??= await g.git(s.worktree, ['rev-parse', 'HEAD']);
       task.sessionId ??= uid(); s.phase = `Implementing: ${task.title}`; this.store.save();
-      let feedback = '';
+      // The user's guidance after a stuck task leads the next tries.
+      let feedback = task.hint ? `Guidance from the user: ${task.hint}` : '';
+      const step = (x: ControlTask['step']) => { task.step = x; task.stepAt = Date.now(); };
       for (let round = 0; round < 3; round++) {
-        task.round = round + 1; task.step = 'build'; s.phase = `Building: ${task.title}`; this.store.save();
+        task.round = round + 1; step('build'); s.phase = `Building: ${task.title}`;
+        const tr: TaskTry = { n: (task.tries?.length ?? 0) + 1, at: Date.now() }; task.tries = [...(task.tries ?? []), tr].slice(-12);
+        this.store.event(p, `${label}: try ${tr.n} started`, s);
         // The last round thinks harder: the first two did not get there.
         const r = await this.turn(p, s, `${s.id}:build`, s.worktree,
           `${contextFor(p, s)}\nCurrent task: ${task.title}\nDone when: ${task.acceptance}\nImplement only this task. Preserve prior verified tasks. End with a concise factual handoff. Do not commit.\n${feedback}`, false, task.sessionId, round === 2 ? 'medium' : 'low');
         task.sessionId = r.sessionId; task.handoff = r.text.slice(-6000); this.ensureRunning(s);
-        task.step = 'checks'; s.phase = 'Running tests'; this.store.save();
-        if (!await this.verify(p, s, controller.signal)) {
-          task.issues = s.checks.filter(x => !x.ok).map(x => `${x.cmd} failed`);
-          feedback = `Fix these verification failures:\n${s.checks.filter(x => !x.ok).map(x => `${x.cmd}\n${x.tail}`).join('\n')}`; continue;
+        tr.notes = r.text.trim().length > 1500 ? r.text.trim().slice(0, 1500) + '…' : r.text.trim(); tr.files = await changedFiles(s.worktree, task.startHead);
+        step('checks'); s.phase = 'Running tests'; this.store.save();
+        const ok = await this.verify(p, s, controller.signal);
+        tr.checks = s.noChecks ? 'none' : ok ? 'pass' : 'fail';
+        if (!ok) {
+          task.issues = s.checks.filter(x => !x.ok).map(x => `${x.cmd} failed`); tr.failed = task.issues; tr.ms = Date.now() - tr.at;
+          this.store.event(p, `${label}: try ${tr.n} failed tests (${task.issues.join(', ').slice(0, 200)})`, s);
+          feedback = `${task.hint ? `Guidance from the user: ${task.hint}\n` : ''}Fix these verification failures:\n${s.checks.filter(x => !x.ok).map(x => `${x.cmd}\n${x.tail}`).join('\n')}`; continue;
         }
         task.endHead = await this.checkpoint(p, s, task.title);
-        task.step = 'review'; this.store.save();
+        step('review'); this.store.save();
         const review = await this.review(p, s, task.startHead, task.endHead);
-        if (review.pass) { task.state = 'verified'; task.step = undefined; task.issues = undefined; this.store.event(p, `Verified checkpoint: ${task.title}`, s); break; }
+        tr.review = review.pass ? 'pass' : 'fail'; tr.issues = review.issues; tr.ms = Date.now() - tr.at;
+        if (review.pass) { task.state = 'verified'; task.step = undefined; task.issues = undefined; task.hint = undefined; this.store.event(p, `${label} done: ${task.title} (try ${tr.n})`, s); break; }
         task.issues = review.issues;
-        feedback = `Fix these review findings:\n${review.issues.join('\n')}`;
+        this.store.event(p, `${label}: try ${tr.n} review found ${review.issues.length} issue${review.issues.length === 1 ? '' : 's'}`, s);
+        feedback = `${task.hint ? `Guidance from the user: ${task.hint}\n` : ''}Fix these review findings:\n${review.issues.join('\n')}`;
       }
-      if (task.state !== 'verified') throw new Error(`Checks/review still need work after three attempts: ${task.title}. Inspect and resume.`);
+      if (task.state !== 'verified') {
+        // Stuck: the sprint waits for the user (retry with a hint, edit, accept, skip or stop) instead of failing outright.
+        task.stuck = true; task.step = undefined; this.store.save();
+        throw new Error(`${label} needs you: three tries did not pass (${task.title}).`);
+      }
     }
     this.ensureRunning(s);
     const currentTarget = await g.git(p.root, ['rev-parse', `refs/heads/${s.target}`]);

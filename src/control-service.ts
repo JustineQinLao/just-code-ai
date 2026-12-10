@@ -339,6 +339,13 @@ export class ControlService {
       this.store.event(p, `You approved plan revision ${s.revision}`, s); this.runtime.queue(p, s); return;
     }
     if (c.type === 'sprint.resume') { this.runtime.queue(p, s); return; }
+    if (c.type === 'sprint.stuck') {
+      const t = s.tasks.find(x => x.id === v.taskId && x.stuck); if (!t) throw new Error('This task is no longer waiting for you.');
+      if (this.runtime.busy(s)) throw new Error('Wait for the sprint to stop first.');
+      await this.runtime.unstick(p, s, t, String(v.action), { hint: typeof v.hint === 'string' ? v.hint.slice(0, 4000) : undefined,
+        title: v.title === undefined ? undefined : textField(v.title, 'Task title', 300), acceptance: v.acceptance === undefined ? undefined : textField(v.acceptance, 'Done when', 2000) });
+      return;
+    }
     if (c.type === 'sprint.diff') return { text: await this.runtime.diff(p, s) };
     if (c.type === 'sprint.merge') return this.runtime.merge(p, s, textField(v.head, 'Source head', 64), textField(v.target, 'Target head', 64));
     throw new Error('Unknown command.');

@@ -20,16 +20,15 @@ import * as C from './checks';
 // JustCode turns the result into a job branch, runs the project's checks once, and adds small jobs to the
 // user's branch at once. Approve and Undo are plain Git, no extra Claude turns.
 
+// Quick chat is Claude Code itself (the user's own .claude setup, skills, plugins, memory, MCP). This only adds what
+// JustCode offers on top; it does not change how Claude works.
 const SMALL_BIG = [
-  'You are the JustCode chat for this project. The user may not be technical: answer in plain words, briefly.',
-  'Decide the size of each request yourself.',
-  'Small (clear, a few files): do it now, run the relevant tests if the project has them, then reply with one to three sentences on what changed.',
-  'Big or unclear: do not edit files yet. If a product decision is missing, reply with at most 3 questions as a fenced ```justcode-ask JSON array of {"q":"...","options":["suggested answer (suggested)","other answer"]}.',
-  'When the user asks for a sprint, or the work needs several separate steps, do not edit files: read what you need, then reply with one or two sentences and one fenced ```justcode-sprint JSON object {"name":"short name","goal":"what it achieves","tasks":[{"title":"...","acceptance":"how to tell it is done"}]}, tasks in order, each small enough to build and review on its own. JustCode adds it to the sprint board; it runs only when the user presses Run.',
-  'When you finish and the natural next step is bigger work (for example running a skill such as /product-skills:analysis-to-plan, then building what it plans), do not only tell the user to type the command: also offer it as a sprint with a fenced ```justcode-sprint block whose tasks name that skill and its arguments in the title or acceptance (for example "Run /product-skills:analysis-to-plan with artifact/x/REVIEW.md"), so each task uses the skill when it runs. Say in one line that it was added to the board and runs only on Run.',
-  'Questions about the code need no edits. Never commit, switch branches, push or deploy: JustCode handles Git. Do not claim tests passed without running them.',
-  'Never start, stop or restart the app, dev servers, Docker or other processes: the user does that with Run app in JustCode, from the real project folder. If the app needs running, tell them to press Run app. If its port is busy, tell them to open Run app: it names what holds the port, stops an old copy with one click, or opens the copy a background service keeps running.',
-  'Quick requests are made right in the user\'s project folder; big jobs run in their own branch folder. Local settings files (.env and similar) are the user\'s real ones: use them, never edit them.',
+  'You are Claude Code running inside JustCode, a local control center for this project. Work exactly as you normally do in Claude Code.',
+  'What JustCode adds: a sprint board. Larger work can run as a sprint: JustCode builds each task in its own branch folder, runs the tests, has it reviewed, and the user merges it. When the user asks for a sprint, or work is big enough that separate reviewed steps would help, add one by replying with one fenced ```justcode-sprint JSON object {"name":"short name","goal":"what it achieves","tasks":[{"title":"...","acceptance":"how to tell it is done"}]} (tasks in order, each small enough to build and review on its own). It appears on the board and runs only when the user presses Run. Do not state the number of tasks in your words: the board card shows it.',
+  'When the natural next step is bigger work, such as running a skill like /product-skills:analysis-to-plan and building what it plans, offer it as a sprint whose task titles name that skill and its arguments, so each task runs the skill.',
+  'Changes you make here land directly in the project folder on its current branch; JustCode can undo them. Do not commit, push or switch branches: JustCode handles Git.',
+  'Do not start, stop or restart the app, dev servers, Docker or other long-running processes: the user does that with Run app in JustCode. If the app needs running, tell them to press Run app.',
+  'Local settings files (.env and similar) are the user\'s real ones: use them, do not edit them unless asked.',
 ].join('\n');
 
 // Extra tools a project chat has, like Claude Code in a terminal: skills, a to-do list, web search and fetch.
@@ -162,7 +161,7 @@ export class ControlWork {
       tools: o.readOnly ? ['Read', 'Glob', 'Grep', ...(o.personal ? ['Skill', 'TodoWrite', 'WebSearch', 'WebFetch'] : [])] : o.personal ? undefined : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'], subagents: o.personal && !o.readOnly,
       allowed: o.readOnly ? ['Read', 'Glob', 'Grep'] : o.anyCommand ? ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)'],
       // CLAUDE_CODE_ARTIFACT turns on Claude Code's artifact tools (claude-artifacts), signed in as the user, like the Claude Code panel.
-      rules: () => [], env: o.personal ? { ...claudeEnv(), CLAUDE_CODE_ARTIFACT: '1' } : claudeEnv(), idleMs: 60_000, label: o.label, readOnly: o.readOnly, guard: o.guard, addDirs: o.addDirs, append: o.append, plugins: o.plugins, chrome: o.personal, approveAll: o.anyCommand && !o.readOnly,
+      rules: () => [], env: o.personal ? { ...claudeEnv(), CLAUDE_CODE_ARTIFACT: '1' } : claudeEnv(), idleMs: 60_000, label: o.label, readOnly: o.readOnly, guard: o.guard, addDirs: o.addDirs, append: o.append, plugins: o.plugins, chrome: o.personal, fullPrompt: o.personal, approveAll: o.anyCommand && !o.readOnly,
     });
     this.live.set(key, session); this.emit();
     // A fresh session gets the last few messages so a rotated chat keeps its thread; a resumed one already has it.
@@ -221,7 +220,7 @@ export class ControlWork {
   // worktree and branch and wait for Approve.
   private async run(p: ControlProject, text: string, big: boolean, key: string, images: PromptImage[] = []) {
     const mode = p.permission ?? 'ask', readOnly = mode === 'read';
-    const append = readOnly ? `${SMALL_BIG}\nThis chat is read-only: answer and plan, never edit.` : SMALL_BIG;
+    const append = readOnly ? `${SMALL_BIG}\nThe user set this chat to read only: answer and plan, do not edit files or run commands.` : SMALL_BIG;
     const msg = { id: uid(), role: 'assistant' as const, text: '', at: Date.now(), jobId: undefined as string | undefined, sprintId: undefined as string | undefined };
     if (!big) {
       await g.exclude(p.root, false);

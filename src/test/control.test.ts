@@ -443,3 +443,43 @@ test('effort is clamped to what the model offers', () => {
   assert.equal(effortFor(undefined, 'opus', 'low'), 'low');
   assert.equal(effortFor(list, 'opus', ''), undefined);
 });
+
+test('a task that fails review three times waits for you: tries and timeline are kept; retry with a hint, or skip and undo', async () => {
+  const f = await fixture(), prompts: string[] = []; let pass = false;
+  class Strict extends FakeSession {
+    async start(prompt = '') {
+      prompts.push(prompt);
+      if (prompt.includes('justcode-review')) { setImmediate(() => this.emit('turn', { ok: true, text: pass ? '```justcode-review\n{"pass":true,"issues":[]}\n```' : '```justcode-review\n{"pass":false,"issues":["Short-pay rows are still counted as driver short cash"]}\n```', costUsd: 0, sessionId: this.options.sessionId })); return; }
+      return super.start(prompt);
+    }
+  }
+  const service = new ControlService(path.join(f.dir, 'state'), { bin: () => '/fake/claude', makeSession: o => new Strict(o) });
+  try {
+    const p = await project(service, f.root);
+    const s = service.store.createSprint(p, 'Stuck', 'One task', 'main', 'done');
+    s.tasks = [{ id: 'one', title: 'first', acceptance: 'first file', dependsOn: [], state: 'todo' }];
+    await service.command({ commandId: uid(), type: 'sprint.approve', projectId: p.id, sprintId: s.id, revision: s.revision, payload: {} });
+    await waitFor(() => s.state === 'blocked');
+    const t = s.tasks[0];
+    assert.equal(t.stuck, true); assert.equal(t.tries!.length, 3);
+    assert.ok(t.tries!.every(x => x.review === 'fail' && x.issues![0].includes('Short-pay') && x.files!.some(ff => ff.file === 'first.txt')));
+    assert.ok(service.store.data.events.some(e => e.sprintId === s.id && /Task 1: try 3 review found 1 issue/.test(e.text)));
+    await assert.rejects(service.command({ commandId: uid(), type: 'sprint.stuck', projectId: p.id, sprintId: s.id, payload: { taskId: 'nope', action: 'retry' } }), /no longer waiting/);
+    pass = true;
+    await service.command({ commandId: uid(), type: 'sprint.stuck', projectId: p.id, sprintId: s.id, payload: { taskId: 'one', action: 'retry', hint: 'short pay lives in payments' } });
+    await waitFor(() => ['ready', 'blocked'].includes(s.state)); assert.equal(s.state, 'ready', s.error);
+    assert.equal(t.tries!.length, 4); assert.equal(t.tries![3].review, 'pass'); assert.equal(t.stuck, false);
+    assert.ok(prompts.some(x => x.includes('Guidance from the user: short pay lives in payments')));
+
+    pass = false;
+    const s2 = service.store.createSprint(p, 'Skip', 'One task', 'main', 'done');
+    s2.tasks = [{ id: 'two', title: 'second', acceptance: 'second file', dependsOn: [], state: 'todo' }];
+    await service.command({ commandId: uid(), type: 'sprint.approve', projectId: p.id, sprintId: s2.id, revision: s2.revision, payload: {} });
+    await waitFor(() => s2.state === 'blocked');
+    assert.ok(fs.existsSync(path.join(s2.worktree!, 'second.txt')));
+    pass = true;
+    await service.command({ commandId: uid(), type: 'sprint.stuck', projectId: p.id, sprintId: s2.id, payload: { taskId: 'two', action: 'skip' } });
+    await waitFor(() => ['ready', 'blocked'].includes(s2.state)); assert.equal(s2.state, 'ready', s2.error);
+    assert.equal(s2.tasks[0].outcome, 'skipped'); assert.equal(fs.existsSync(path.join(s2.worktree!, 'second.txt')), false);
+  } finally { await service.close(); f.clean(); }
+});

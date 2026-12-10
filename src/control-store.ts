@@ -10,6 +10,19 @@ export interface ControlTask {
   sessionId?: string; handoff?: string;
   // While working: the step it is on and the round (1–3); after a failed round, what checks or review found.
   step?: 'build' | 'checks' | 'review'; round?: number; issues?: string[];
+  stepAt?: number;                       // when the current step started
+  tries?: TaskTry[];                     // every try, oldest first
+  stuck?: boolean;                       // three tries did not pass: waiting for the user's choice
+  hint?: string;                         // the user's guidance for the next tries
+  outcome?: 'accepted' | 'skipped';      // done by the user's choice instead of a passing review
+}
+// One build, test and review pass of a task, kept so the user can see what each try did and why it failed.
+export interface TaskTry {
+  n: number; at: number; ms?: number;
+  files?: { file: string; add: number; del: number }[];
+  notes?: string;                        // Claude's handoff, shortened
+  checks?: 'pass' | 'fail' | 'none'; failed?: string[];
+  review?: 'pass' | 'fail'; issues?: string[];
 }
 export interface Conversation {
   sessionId?: string; pastSessions: string[]; contextHash?: string; contextTokens?: number; progressHash?: string;

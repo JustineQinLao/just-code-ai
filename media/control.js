@@ -296,19 +296,53 @@
   const markSeen = p => { const m = lastMsg(p.talk); if (m) localStorage.setItem(seenKey(p), String(m.at)); };
   let drawerOpen = localStorage.getItem('jc-drawer') === '1';
   function setDrawer(on) { drawerOpen = on; localStorage.setItem('jc-drawer', on ? '1' : '0'); render(true); if (on) setTimeout(() => document.getElementById('box-' + route.p)?.focus(), 0); }
-  const lane = (s, t) => t.state === 'verified' ? 'done' : t.state === 'working' && stopped(s) ? 'need' : t.state === 'working' ? 'working' : 'todo';
+  const lane = (s, t) => t.state === 'verified' ? 'done' : t.stuck ? 'need' : t.state === 'working' && stopped(s) ? 'need' : t.state === 'working' ? 'working' : 'todo';
   const STEP = { build: 'Building', checks: 'Running tests', review: 'Reviewing' };
   function taskStatus(s, t) {
     const l = lane(s, t), step = STEP[t.step] || 'Working';
-    if (l === 'done') return chip('ok', 'Done');
+    if (l === 'done') return chip('ok', t.outcome === 'skipped' ? 'Skipped' : t.outcome === 'accepted' ? 'Done · accepted by you' : 'Done');
+    if (t.stuck) return chip('bad', 'Needs you · 3 tries did not pass');
     if (l === 'need') return chip('bad', t.issues?.length ? 'Needs attention' : 'Stopped');
+    if (l === 'working' && s.state === 'running' && sprintLive(s).some(x => x.asks.length)) return chip('flag', 'Waiting for your OK');
     if (l === 'working') return s.state === 'running' ? chip('pend', `${step}${t.round > 1 ? ` · try ${t.round} of 3` : ''}`) : chip('flag', `Paused at ${step.toLowerCase()}`);
     return chip('', s.state === 'draft' ? 'Planned' : 'To do');
   }
   function tcard(p, s, t, i) {
     const edit = s.state === 'draft' && t.state === 'todo' ? `<div class="row">${btn('Edit', 'task-edit', `data-p="${p.id}" data-s="${s.id}" data-t="${t.id}"`, 'g sm')}${btn('Remove', 'task-remove', `data-p="${p.id}" data-s="${s.id}" data-t="${t.id}"`, 'g sm')}</div>` : '';
     const live = s.state === 'running' && t.state === 'working';
-    return `<div class="tcard ${live ? 'live' : ''}"><button type="button" class="tt" data-act="task-open" data-p="${p.id}" data-s="${s.id}" data-t="${t.id}">${i + 1}. ${esc(t.title)}</button>${taskStatus(s, t)}${t.issues?.length && t.state !== 'verified' ? `<span class="sm bad-t">${esc(t.issues[0].slice(0, 140))}${t.issues.length > 1 ? ` (+${t.issues.length - 1} more)` : ''}</span>` : ''}${edit}</div>`;
+    const act = live ? activity(s, t, 3) : '';
+    return `<div class="tcard ${live ? 'live' : ''} ${t.stuck ? 'stuck' : ''}"><button type="button" class="tt" data-act="task-open" data-p="${p.id}" data-s="${s.id}" data-t="${t.id}">${i + 1}. ${esc(t.title)}</button>${taskStatus(s, t)}${t.issues?.length && t.state !== 'verified' ? `<span class="sm bad-t">${esc(t.issues[0].slice(0, 140))}${t.issues.length > 1 ? ` (+${t.issues.length - 1} more)` : ''}</span>` : ''}${act}${t.stuck ? `<div class="row">${btn('Choose what to do', 'task-open', `data-p="${p.id}" data-s="${s.id}" data-t="${t.id}"`, 'p sm')}</div>` : ''}${edit}</div>`;
+  }
+  // How long ago, in plain words.
+  const ago = at => { const m = Math.floor((Date.now() - at) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+  // What Claude is doing on this task right now: its step, for how long, and its latest actions and words.
+  function activity(s, t, n) {
+    const key = s.id + ':' + (t.step === 'review' ? 'review' : 'build'), x = (state.live || []).find(l => l.id === key);
+    const steps = (x?.steps || []).filter(st => st.kind === 'tool' || st.kind === 'say').slice(-n);
+    const line = st => st.kind === 'tool' ? `<li class="mono">${esc(st.text.replace(/^mcp__([^_]+)__/, '$1: ').slice(0, 140))}</li>` : `<li>${esc(st.text.replace(/\s+/g, ' ').slice(0, 200))}</li>`;
+    const waitingYou = x?.asks?.length, head = waitingYou ? 'Waiting for your OK above' : `${STEP[t.step] || 'Working'}${t.stepAt ? ` for ${ago(t.stepAt)}` : ''}${t.step === 'checks' ? ' (running the project\'s tests)' : ''}`;
+    return `<div class="act ${waitingYou ? 'wait' : ''}"><span class="sm">${waitingYou ? '⏸' : '<span class="spin"></span>'} ${head}</span>${steps.length ? `<ul class="actl">${steps.map(line).join('')}</ul>` : t.step === 'checks' ? '' : '<span class="sm muted">Starting Claude…</span>'}</div>`;
+  }
+  function triesList(t) {
+    const tries = [...(t.tries || [])].reverse();
+    if (!tries.length) return '';
+    const res = tr => tr.review === 'pass' ? chip('ok', 'Passed review') : tr.review === 'fail' ? chip('bad', `Review: ${tr.issues?.length || 0} issue${tr.issues?.length === 1 ? '' : 's'}`) : tr.checks === 'fail' ? chip('bad', 'Tests failed') : chip('pend', 'In progress');
+    return `<h3>Tries</h3><div class="tries">${tries.map(tr => `<details class="try" ${tr === tries[0] ? 'open' : ''}><summary><b>Try ${tr.n}</b> ${res(tr)} <span class="sm muted">${new Date(tr.at).toLocaleTimeString()}${tr.ms ? ` · ${Math.max(1, Math.round(tr.ms / 60000))} min` : ''}${tr.files?.length ? ` · ${tr.files.length} file${tr.files.length === 1 ? '' : 's'}` : ''}${tr.checks === 'none' ? ' · no tests in project' : tr.checks === 'pass' ? ' · tests passed' : ''}</span></summary>
+      ${tr.issues?.length || tr.failed?.length ? `<b class="sm">What was wrong</b><ul class="mdl">${[...(tr.failed || []), ...(tr.issues || [])].map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      ${tr.files?.length ? `<b class="sm">Files</b><ul class="files">${tr.files.map(f => `<li class="mono sm">${esc(f.file)} <span class="muted">+${f.add} −${f.del}</span></li>`).join('')}</ul>` : ''}
+      ${tr.notes ? `<b class="sm">Claude's note</b><div class="bub assistant sm">${format(tr.notes)}</div>` : ''}</details>`).join('')}</div>`;
+  }
+  function stuckPanel(p, s, t, where = 'b') {
+    const d = `data-p="${p.id}" data-s="${s.id}" data-t="${t.id}"`, hid = `hint-${where}-${t.id}`;
+    return `<div class="banner bad stuckp"><div class="grow"><b>Three tries did not pass. What should happen?</b><span class="sm">The issues from the last try are below. Pick one:</span>
+      <label class="sm" for="${hid}">Hint for Claude (optional)</label><textarea class="inp" id="${hid}" rows="2" placeholder="What Claude should know or do differently">${esc(drafts[hid] || '')}</textarea>
+      <div class="row wrapf">${btn('Try 3 more times', 'stuck', `${d} data-action="retry"`, 'p sm')}${btn('Edit task, then retry', 'stuck-edit', d, 'sm')}${btn('Accept as it is', 'stuck', `${d} data-action="accept"`, 'sm')}${btn('Skip task (undo its changes)', 'stuck', `${d} data-action="skip"`, 'g sm')}</div>
+      <span class="sm muted">Or leave it: the sprint stays paused here until you choose.</span></div></div>`;
+  }
+  // The sprint's story so far: tries, failures, your choices.
+  function timeline(s) {
+    const ev = (state.events || []).filter(e => e.sprintId === s.id).slice(-30).reverse();
+    return ev.length ? `<details class="card timeline"><summary><b>Timeline</b> <span class="sm muted">${ev.length} events</span></summary><ul class="tl">${ev.map(e => `<li><span class="sm muted">${new Date(e.at).toLocaleTimeString()}</span> ${esc(e.text)}</li>`).join('')}</ul></details>` : '';
   }
   function askCards(p, s, live) {
     return live.flatMap(x => x.asks.map(a => a.kind === 'question' && a.questions?.length ? questionCard(x.id, a, `data-p="${p.id}" data-s="${s.id}"`) : `<div class="tcard ask"><b>${a.kind === 'question' ? 'Claude asks' : 'Claude wants to run'}</b><span class="mono sm">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="row">${btn('Allow once', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="allow"`, 'p sm')}${btn('Deny', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="deny"`, 'sm')}</div></div>`)).join('');
@@ -316,9 +350,12 @@
   function sprintDetail(p, s) {
     const done = s.tasks.filter(t => t.state === 'verified').length, n = s.tasks.length, live = sprintLive(s), planning = live.some(x => x.id.endsWith(':chat'));
     const busy = state.projects.flatMap(q => q.sprints || []).find(x => x.state === 'running' && x.id !== s.id);
-    const st = { draft: n ? ['flag', 'Plan ready'] : planning ? ['pend', 'Planning…'] : ['flag', 'Needs a plan'], queued: ['pend', busy ? 'Waiting its turn' : 'Starting…'], running: ['pend', 'Running'], paused: stopped(s) ? ['bad', 'Stopped'] : ['flag', 'Paused'], blocked: ['bad', 'Stopped'], ready: ['ok', 'Ready to merge'], merged: ['ok', 'Merged'] }[s.state];
+    let st = { draft: n ? ['flag', 'Plan ready'] : planning ? ['pend', 'Planning…'] : ['flag', 'Needs a plan'], queued: ['pend', busy ? 'Waiting its turn' : 'Starting…'], running: ['pend', 'Running'], paused: stopped(s) ? ['bad', 'Stopped'] : ['flag', 'Paused'], blocked: ['bad', 'Stopped'], ready: ['ok', 'Ready to merge'], merged: ['ok', 'Merged'] }[s.state];
+    if (s.tasks.some(t => t.stuck) && !['running', 'queued'].includes(s.state)) st = ['bad', 'Needs you'];
+    const stuckT = s.tasks.find(t => t.stuck) && !['running', 'queued'].includes(s.state) ? s.tasks.find(t => t.stuck) : null;
     const banner = s.state === 'ready' ? `<div class="banner ok"><div class="grow"><b>All ${n} tasks built${s.noChecks ? '' : ', tested'} and reviewed</b><span class="sm">Merge adds them to ⎇ ${esc(s.target)}. Your own unsaved edits stay, unless they are in the same files.</span></div></div>`
       : s.state === 'merged' ? `<div class="banner ok"><div class="grow"><b>Merged into ⎇ ${esc(s.target)}</b></div></div>`
+      : stuckT ? stuckPanel(p, s, stuckT)
       : stopped(s) ? `<div class="banner bad"><div class="grow"><b>The sprint stopped</b><span class="sm">${esc(s.error || '')}</span></div></div>`
       : s.state === 'queued' && busy ? `<div class="banner flag"><div class="grow"><b>Waits for “${esc(busy.name)}”</b><span class="sm">One sprint runs at a time. This one starts when that one finishes or pauses.</span></div></div>`
       : s.state === 'running' && s.phase ? `<div class="sm muted">${esc(s.phase)}</div>` : '';
@@ -326,7 +363,7 @@
       s.state === 'draft' && n ? btn('▶ Run sprint', 'sprint-run', `data-p="${p.id}" data-s="${s.id}"`, 'p') : '',
       s.state === 'draft' ? btn('Add task', 'task-add', `data-p="${p.id}" data-s="${s.id}"`) : '',
       s.state === 'running' || s.state === 'queued' ? btn('Pause', 'sprint-pause', `data-p="${p.id}" data-s="${s.id}"`) : '',
-      s.state === 'paused' || s.state === 'blocked' ? btn('Resume', 'sprint-resume', `data-p="${p.id}" data-s="${s.id}"`, 'p') : '',
+      (s.state === 'paused' || s.state === 'blocked') && !s.tasks.some(t => t.stuck) ? btn('Resume', 'sprint-resume', `data-p="${p.id}" data-s="${s.id}"`, 'p') : '',
       s.state === 'ready' ? btn('Merge', 'sprint-merge', `data-p="${p.id}" data-s="${s.id}"`, 'p') : '',
       s.branch && s.state !== 'draft' ? btn('See changes', 'sprint-diff', `data-p="${p.id}" data-s="${s.id}"`) : '',
       s.state !== 'running' && s.state !== 'queued' ? btn(s.state === 'merged' ? 'Remove from list' : 'Delete', 'sprint-delete', `data-p="${p.id}" data-s="${s.id}"`, 'g') : '',
@@ -343,7 +380,7 @@
       ${others.map(x => `<div class="banner flag"><div class="grow"><b>“${esc(x.name)}” needs your OK</b></div>${btn('Open it', 'go', `data-v="board" data-p="${p.id}" data-job="${x.id}"`, 'p')}</div>`).join('')}
       ${plan}
       ${asks ? `<div class="asks">${asks}</div>` : ''}
-      <div class="card"><div class="row between"><h3>Tasks</h3><span class="sm muted">${done} of ${n} done</span></div>${n ? `<div class="tlist">${s.tasks.map((t, i) => tcard(p, s, t, i)).join('')}</div>` : '<span class="sm muted">No tasks yet.</span>'}</div></div>`;
+      <div class="card"><div class="row between"><h3>Tasks</h3><span class="sm muted">${done} of ${n} done</span></div>${n ? `<div class="tlist">${s.tasks.map((t, i) => tcard(p, s, t, i)).join('')}</div>` : '<span class="sm muted">No tasks yet.</span>'}</div>${timeline(s)}</div>`;
   }
   // One line on where a sprint stands, for its card.
   function sprintStatus(s) {
@@ -352,6 +389,7 @@
     if (s.state === 'draft') return live.some(x => x.id.endsWith(':chat')) ? ['pend', 'Claude is planning…'] : n ? ['flag', 'Plan ready · press Run'] : ['flag', 'Needs a plan'];
     if (s.state === 'queued') return ['pend', busy ? `Waits for “${busy.name.slice(0, 30)}”` : 'Starting…'];
     if (s.state === 'running') return ['pend', at >= 0 ? `Task ${at + 1} of ${n} · ${STEP[s.tasks[at].step] || 'Working'}` : 'Final check'];
+    if (s.tasks.some(t => t.stuck) && stopped(s)) return ['bad', `Needs you · task ${s.tasks.findIndex(t => t.stuck) + 1} did not pass`];
     if (stopped(s)) return ['bad', 'Stopped · needs a look'];
     if (s.state === 'paused') return ['flag', 'Paused'];
     if (s.state === 'ready') return ['ok', 'Ready to merge'];
@@ -415,13 +453,22 @@
     return `<div class="proj"><div class="boardpane">${head}<div class="page">${body}</div></div>${drawerOpen ? drawer(p) : ''}</div>`;
   }
   function taskDetail(p, s, t) {
-    const order = ['build', 'checks', 'review'], at = t.state === 'verified' ? 3 : t.state === 'working' ? Math.max(0, order.indexOf(t.step)) : -1;
+    const order = ['build', 'checks', 'review'], at = t.state === 'verified' ? 3 : t.state === 'working' && !t.stuck ? Math.max(0, order.indexOf(t.step)) : -1;
     const steps = ['Build', 'Tests', 'Review', 'Done'].map((x, k) => `<li class="${k < at || (k === 3 && at === 3) ? 'ok' : k === at && t.state === 'working' ? 'now' : ''}">${x}</li>`).join('');
-    const dl = $('#dialog'); dl.innerHTML = `<form class="wide"><h2>${esc(t.title)}</h2>${taskStatus(s, t)}<ol class="stepper">${steps}</ol>${t.round > 1 && t.state !== 'verified' ? `<p class="sm muted">Try ${t.round} of 3</p>` : ''}
-      <h3>Done when</h3><p>${esc(t.acceptance)}</p>${t.issues?.length && t.state !== 'verified' ? `<h3>What to fix</h3><ul class="mdl">${t.issues.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
-      ${t.handoff ? `<h3>Claude's notes</h3><div class="bub assistant">${format(t.handoff)}</div>` : ''}
+    const dl = $('#dialog'), top = dl.open && dl.dataset.task === t.id ? dl.scrollTop : 0, opened = dl.open && dl.dataset.task === t.id ? [...dl.querySelectorAll('details.try')].map(x => x.open) : [];
+    dl.dataset.task = t.id; dl.innerHTML = `<form class="wide"><h2>${esc(t.title)}</h2>${taskStatus(s, t)}<ol class="stepper">${steps}</ol>${t.round > 1 && t.state !== 'verified' && !t.stuck ? `<p class="sm muted">Try ${t.round} of 3</p>` : ''}
+      ${t.stuck && !['running', 'queued'].includes(s.state) ? stuckPanel(p, s, t, 'd') : ''}${s.state === 'running' && t.state === 'working' ? `<h3>Right now</h3>${activity(s, t, 12)}` : ''}<h3>Done when</h3><p>${esc(t.acceptance)}</p>${t.issues?.length && t.state !== 'verified' ? `<h3>What to fix</h3><ul class="mdl">${t.issues.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      ${triesList(t)}${!t.tries?.length && t.handoff ? `<h3>Claude's notes</h3><div class="bub assistant">${format(t.handoff)}</div>` : ''}
       <div class="row"><span class="grow"></span>${s.state === 'draft' && t.state === 'todo' ? btn('Edit', 'task-edit', `data-p="${p.id}" data-s="${s.id}" data-t="${t.id}"`) : ''}${btn('Close', 'close-dialog', '', 'p')}</div></form>`;
+    if (top || opened.length) { dl.querySelectorAll('details.try').forEach((x, k) => { if (k < opened.length) x.open = opened[k]; }); dl.scrollTop = top; }
     if (!dl.open) dl.showModal();
+  }
+  // Keeps an open task window current while the sprint runs.
+  // Elapsed times on running tasks move on even when nothing else changes.
+  setInterval(() => { if (state?.projects?.some(p => (p.sprints || []).some(s => s.state === 'running')) && !document.querySelector('.popover')) render(); }, 30_000);
+  function refreshTask() {
+    const dl = $('#dialog'); if (!dl.open || !dl.dataset.task) return;
+    for (const p of state.projects) for (const s of p.sprints || []) { const t = s.tasks.find(x => x.id === dl.dataset.task); if (t && dl.querySelector('.stepper')) { if (!dl.contains(document.activeElement) || document.activeElement.id?.startsWith('hint-')) taskDetail(p, s, t); return; } }
   }
   function viewWaiting() {
     const items = waiting();
@@ -470,6 +517,7 @@
     document.body.classList.toggle('in-view', route.v !== 'list');
     const nb = $('#msgs'); if (nb) nb.scrollTop = jump || atBottom ? nb.scrollHeight : oldTop;
     document.querySelectorAll('textarea.box').forEach(t => { if (t.value.includes('\n') || t.scrollHeight > t.clientHeight + 2) { t.style.height = 'auto'; t.style.height = Math.min(200, t.scrollHeight) + 'px'; } });
+    refreshTask();
     const f = focus && document.getElementById(focus.id); if (f) { f.focus({ preventScroll: true }); try { f.setSelectionRange(focus.s, focus.e); } catch { /* not a text field */ } }
     document.title = `${w ? `(${w}) ` : ''}${p && ['board', 'run', 'changes'].includes(route.v) ? p.name + ' · ' : ''}JustCode`;
   }
@@ -508,6 +556,18 @@
     if (act === 'sprint-new') {
       dialog('New sprint', `<label for="f-goal">What should this sprint achieve?</label><textarea class="inp" id="f-goal" name="goal" rows="4" required placeholder="For example: Add price tiers with a page that lists them"></textarea><p class="sm muted">Claude reads the project and splits the goal into tasks. Nothing changes until you press Run.</p>`,
         async f => { const r = await command('sprint.new', { goal: f.get('goal') }, p.id); go('sprints', p.id, r.sprintId); }, 'Plan it');
+      return;
+    }
+    if (act === 'stuck') {
+      const hb = b.closest('.stuckp')?.querySelector('textarea'), hint = (hb?.value || '').trim();
+      if (d.action === 'skip' && !confirm('Skip this task? Its changes in the sprint are undone.')) return;
+      await sprintCmd('sprint.stuck', p, s, { taskId: d.t, action: d.action, hint }); if (hb) drafts[hb.id] = '';
+      if ($('#dialog').open) $('#dialog').close();
+      toast(d.action === 'retry' ? 'Trying again: 3 more tries.' : d.action === 'accept' ? 'Accepted. The sprint goes on.' : 'Skipped. The sprint goes on.'); return;
+    }
+    if (act === 'stuck-edit') {
+      dialog('Edit task, then retry', `<label for="f-title">Task</label><input class="inp" id="f-title" name="title" required value="${esc(t.title)}"><label for="f-acc">Done when</label><textarea class="inp" id="f-acc" name="acceptance" rows="3" required>${esc(t.acceptance)}</textarea><label for="f-hint">Hint for Claude (optional)</label><textarea class="inp" id="f-hint" name="hint" rows="2">${esc(b.closest('.stuckp')?.querySelector('textarea')?.value || '')}</textarea>`,
+        async f => { await sprintCmd('sprint.stuck', p, s, { taskId: t.id, action: 'retry', title: f.get('title'), acceptance: f.get('acceptance'), hint: f.get('hint') }); toast('Task updated. Trying again.'); }, 'Save and retry');
       return;
     }
     if (act === 'sprint-allow') { await sprintCmd('sprint.answer', p, s, { key: d.key, id: d.id, choice: d.choice }); return; }
