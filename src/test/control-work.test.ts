@@ -319,6 +319,7 @@ test('slash commands: the / menu lists Claude Code commands without a model requ
     assert.equal(p.talk.sessionId, undefined, 'next message starts a fresh conversation');
     assert.equal(p.talk.messages.length, 0, '/clear leaves a blank chat');
     const old = p.talk.past![0]; assert.ok(old.messages.length > 0 && old.sessionId, 'the old chat is in the history');
+    const listed = (s.snapshot().projects.find((x: any) => x.id === id) as any).talk.past; assert.deepEqual(listed.map((c: any) => [c.id, c.count]), [[old.id, old.messages.length]], 'the page gets the history list');
     await cmd(s, 'talk.open', id, { chatId: old.id });
     assert.equal(p.talk.sessionId, old.sessionId, 'opening a past chat resumes its session');
     assert.equal(p.talk.past!.length, 0, 'an empty current chat is not kept in the history');

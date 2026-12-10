@@ -461,7 +461,7 @@
   // Past chats of this project, newest first: open one to continue it (the current chat goes to the history).
   function historyMenu(p) {
     const past = p.talk.past || [], key = 'hist-' + p.id, open = menu === key, busy = !!liveOf(p.id + ':talk');
-    const pop = open ? `<div class="popover" role="menu" aria-label="Chat history"><b class="sm">Chat history</b>${past.length ? past.map(c => `<button type="button" class="popt" role="menuitem" data-act="chat-open" data-p="${p.id}" data-chat="${c.id}" ${busy ? 'disabled' : ''}><span class="grow"><b>${esc(c.title)}</b><span class="sm muted">${new Date(c.at).toLocaleString()} · ${c.messages.length} messages</span></span></button>`).join('') : '<span class="sm muted">No past chats yet. Start a new chat and this one stays here.</span>'}</div>` : '';
+    const pop = open ? `<div class="popover" role="menu" aria-label="Chat history"><b class="sm">Chat history</b>${past.length ? past.map(c => `<button type="button" class="popt" role="menuitem" data-act="chat-open" data-p="${p.id}" data-chat="${c.id}" ${busy ? 'disabled' : ''}><span class="grow"><b>${esc(c.title)}</b><span class="sm muted">${new Date(c.at).toLocaleString()} · ${c.count} messages</span></span></button>`).join('') : '<span class="sm muted">No past chats yet. Start a new chat and this one stays here.</span>'}</div>` : '';
     return `<span class="popwrap"><button type="button" class="btn g icon" data-act="ctx-menu" data-key="${key}" aria-haspopup="menu" aria-expanded="${open}" aria-label="Chat history" title="Chat history">${svg('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>')}</button>${pop}</span>`;
   }
   function drawer(p) {

@@ -80,7 +80,7 @@ export class ControlService {
       projects: this.store.data.projects.map(p => ({ ...p, available: fs.existsSync(p.root),
         detectedChecks: fs.existsSync(p.root) ? C.checksFor(p.root, p.checks) : [],
         sprints: p.sprints.map(s => ({ ...s, chat: { ...s.chat, messages: s.chat.messages.slice(-50) } })),
-        talk: { messages: p.talk.messages.slice(-80), contextTokens: p.talk.contextTokens ?? 0 }, jobs: p.jobs.slice(-30), runPlans: this.plans(p), branch: this.branch(p),
+        talk: { messages: p.talk.messages.slice(-80), contextTokens: p.talk.contextTokens ?? 0, past: (p.talk.past ?? []).map(c => ({ id: c.id, title: c.title, at: c.at, count: c.messages.length })) }, jobs: p.jobs.slice(-30), runPlans: this.plans(p), branch: this.branch(p),
       })), events: recentPerProject(this.store.data.events, 100), live: this.runtime.view(),
       main: { messages: this.store.data.main.messages.slice(-80) }, prompts: this.store.data.prompts, models: this.store.data.models, modelList: this.store.data.modelList ?? [], work: this.work.view() };
   }
