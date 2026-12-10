@@ -5,6 +5,8 @@
   const $ = s => document.querySelector(s);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   let state, online = false, toastTimer, lastRoute = '';
+  const openKeep = {};
+  document.addEventListener('toggle', e => { const k = e.target.dataset?.keep; if (k) openKeep[k] = e.target.open; }, true);
   const drafts = {}, picks = {}, diffs = {};
   let route = { v: '', p: '', job: '' };
   const phone = () => matchMedia('(max-width: 760px)').matches;
@@ -360,7 +362,7 @@
       <span class="sm muted">Or leave it: the sprint waits here until you choose. See changes (below) shows what Claude made so far.</span>
     </div></div>`;
   }
-  const howSprints = () => `<details class="card timeline"><summary><b>How sprints work</b></summary><ol class="mdl sm">
+  const howSprints = () => `<details class="card timeline" data-keep="how"><summary><b>How sprints work</b></summary><ol class="mdl sm">
     <li><b>Plan.</b> Claude splits the goal into tasks. You can edit them. Nothing runs until you press Run.</li>
     <li><b>Build.</b> Each task is built in its own copy of the project (a separate branch folder), so your folder is untouched.</li>
     <li><b>Test and review.</b> JustCode runs the project's tests if it has any, then a second Claude reviews the change. If it does not pass, Claude tries again, up to 3 times.</li>
@@ -369,7 +371,7 @@
   // The sprint's story so far: tries, failures, your choices.
   function timeline(s) {
     const ev = (state.events || []).filter(e => e.sprintId === s.id).slice(-30).reverse();
-    return ev.length ? `<details class="card timeline"><summary><b>Timeline</b> <span class="sm muted">${ev.length} events</span></summary><ul class="tl">${ev.map(e => `<li><span class="sm muted">${new Date(e.at).toLocaleTimeString()}</span> ${esc(e.text)}</li>`).join('')}</ul></details>` : '';
+    return ev.length ? `<details class="card timeline" data-keep="tl-${s.id}"><summary><b>Timeline</b> <span class="sm muted">${ev.length} events</span></summary><ul class="tl">${ev.map(e => `<li><span class="sm muted">${new Date(e.at).toLocaleTimeString()}</span> ${esc(e.text)}</li>`).join('')}</ul></details>` : '';
   }
   function askCards(p, s, live) {
     return live.flatMap(x => x.asks.map(a => a.kind === 'question' && a.questions?.length ? questionCard(x.id, a, `data-p="${p.id}" data-s="${s.id}"`) : `<div class="tcard ask"><b>${a.kind === 'question' ? 'Claude asks' : 'Claude wants to run'}</b><span class="mono sm">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="row">${btn('Allow once', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="allow"`, 'p sm')}${btn('Deny', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="deny"`, 'sm')}</div></div>`)).join('');
@@ -544,6 +546,8 @@
     const kept = here === lastRoute ? [...$('#main').querySelectorAll('*')].filter(e => e.scrollTop > 0 && e.id !== 'msgs').map(e => { const k = key(e); return [k, [...$('#main').querySelectorAll('*')].filter(x => key(x) === k).indexOf(e), e.scrollTop]; }) : [];
     lastRoute = here;
     $('#main').innerHTML = route.v === 'main' ? viewMain() : route.v === 'run' && p ? viewRun(p) : route.v === 'changes' && p ? viewChanges(p, route.job) : route.v === 'waiting' ? viewWaiting() : route.v === 'prompts' ? viewPrompts() : p && route.v === 'board' ? viewBoard(p) : '';
+    // Sections the user opened or closed stay that way when the page is redrawn.
+    document.querySelectorAll('details[data-keep]').forEach(x => { if (x.dataset.keep in openKeep) x.open = openKeep[x.dataset.keep]; });
     if (kept.length) { const all = [...$('#main').querySelectorAll('*')]; for (const [k, i, top] of kept) { const e = all.filter(x => key(x) === k)[i]; if (e) e.scrollTop = top; } }
     if (p && route.v === 'board' && drawerOpen) markSeen(p);
     document.body.classList.toggle('in-view', route.v !== 'list');
