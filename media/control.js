@@ -259,7 +259,7 @@
   // Project page: the selected sprint as a board. Quick chat lives in a drawer on the right.
   const sprintOrder = x => ({ running: 0, queued: 1, ready: 2, blocked: 3, paused: 3, draft: 4, merged: 9 }[x.state] ?? 5);
   const sprintsOf = p => [...(p.sprints || [])].sort((a, b) => sprintOrder(a) - sprintOrder(b) || b.created - a.created);
-  const pickSprint = p => (p.sprints || []).find(x => x.id === route.job) || sprintsOf(p)[0];
+  const pickSprint = p => (p.sprints || []).find(x => x.id === route.job);
   const seenKey = p => 'jc-seen-' + p.id;
   const unread = p => { const at = Number(localStorage.getItem(seenKey(p)) || 0); return p.talk.messages.filter(m => m.role !== 'user' && m.at > at).length; };
   const markSeen = p => { const m = lastMsg(p.talk); if (m) localStorage.setItem(seenKey(p), String(m.at)); };
@@ -282,7 +282,7 @@
   function askCards(p, s, live) {
     return live.flatMap(x => x.asks.map(a => `<div class="tcard ask"><b>${a.kind === 'question' ? 'Claude asks' : 'Claude wants to run'}</b><span class="mono sm">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="row">${btn('Allow once', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="allow"`, 'p sm')}${btn('Deny', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="deny"`, 'sm')}</div></div>`)).join('');
   }
-  function sprintBoard(p, s) {
+  function sprintDetail(p, s) {
     const done = s.tasks.filter(t => t.state === 'verified').length, n = s.tasks.length, live = sprintLive(s), planning = live.some(x => x.id.endsWith(':chat'));
     const busy = state.projects.flatMap(q => q.sprints || []).find(x => x.state === 'running' && x.id !== s.id);
     const st = { draft: n ? ['flag', 'Plan ready'] : planning ? ['pend', 'Planning…'] : ['flag', 'Needs a plan'], queued: ['pend', busy ? 'Waiting its turn' : 'Starting…'], running: ['pend', 'Running'], paused: stopped(s) ? ['bad', 'Stopped'] : ['flag', 'Paused'], blocked: ['bad', 'Stopped'], ready: ['ok', 'Ready to merge'], merged: ['ok', 'Merged'] }[s.state];
@@ -304,16 +304,41 @@
     const plan = s.state === 'draft' ? `<div class="card">${planning ? '<div class="working"><span class="spin"></span><b>Claude is reading the project and planning the tasks…</b></div>' : reply && (!n || reply.role === 'error') ? `<div class="bub ${reply.role}">${format(reply.text)}</div>` : `<span class="sm muted">Check the tasks below. Edit them, or ask Claude to change the plan. Nothing runs until you press Run.</span>`}
       <form class="row sendrow" data-form="sprint-chat" data-p="${p.id}" data-s="${s.id}"><textarea class="box" id="sbox-${s.id}" rows="1" aria-label="Message to Claude about this plan" placeholder="${n ? 'Ask Claude to change the plan…' : 'Answer Claude, or describe the goal more…'}" ${planning ? 'disabled' : ''}>${esc(drafts['sbox-' + s.id] || '')}</textarea><button class="btn" ${planning ? 'disabled' : ''}>Send</button></form></div>` : '';
     const others = sprintsOf(p).filter(x => x !== s && sprintLive(x).some(l => l.asks.length));
-    const lanes = { todo: [], working: [], need: [], done: [] };
-    s.tasks.forEach((t, i) => lanes[lane(s, t)].push(tcard(p, s, t, i)));
     const asks = askCards(p, s, live);
-    const col = (k, title, extra = '') => `<section class="lane" aria-label="${title}"><h4>${title}<span class="cnt0">${lanes[k].length + (k === 'need' ? live.reduce((m, x) => m + x.asks.length, 0) : 0)}</span></h4>${extra}${lanes[k].join('') || (extra ? '' : '<span class="sm muted">—</span>')}</section>`;
-    return `<div class="board">
+    return `<div class="board detail">
+      <div class="row">${btn('‹ All sprints', 'go', `data-v="board" data-p="${p.id}" data-job=""`, 'g')}</div>
       <div class="card sbar"><div class="row between wrapf"><div class="col grow"><b class="sname">${esc(s.name)}</b><span class="row wrapf sm muted"><span>${n ? `${done} of ${n} done` : 'No tasks yet'} ·</span>${s.branch ? `<span class="tag branch">⎇ ${esc(s.branch)}</span><span>→</span>` : '<span>goes into</span>'}<span class="tag branch">⎇ ${esc(s.target)}</span>${s.noChecks ? chip('', 'No tests found') : ''}</span></div>${chip(st[0], st[1])}</div>
         ${n ? `<progress class="pbar" value="${done}" max="${n}" aria-label="${done} of ${n} tasks done"></progress>` : ''}${banner}<div class="row wrapf">${acts}</div></div>
       ${others.map(x => `<div class="banner flag"><div class="grow"><b>“${esc(x.name)}” needs your OK</b></div>${btn('Open it', 'go', `data-v="board" data-p="${p.id}" data-job="${x.id}"`, 'p')}</div>`).join('')}
       ${plan}
-      <div class="cols">${col('todo', 'To do')}${col('working', 'Working')}${col('need', 'Needs you', asks)}${col('done', 'Done')}</div></div>`;
+      ${asks ? `<div class="asks">${asks}</div>` : ''}
+      <div class="card"><div class="row between"><h3>Tasks</h3><span class="sm muted">${done} of ${n} done</span></div>${n ? `<div class="tlist">${s.tasks.map((t, i) => tcard(p, s, t, i)).join('')}</div>` : '<span class="sm muted">No tasks yet.</span>'}</div></div>`;
+  }
+  // One line on where a sprint stands, for its card.
+  function sprintStatus(s) {
+    const n = s.tasks.length, live = sprintLive(s), at = s.tasks.findIndex(t => t.state === 'working'), busy = state.projects.flatMap(q => q.sprints || []).find(x => x.state === 'running' && x.id !== s.id);
+    if (live.some(x => x.asks.length)) return ['flag', 'Needs your OK'];
+    if (s.state === 'draft') return live.some(x => x.id.endsWith(':chat')) ? ['pend', 'Claude is planning…'] : n ? ['flag', 'Plan ready · press Run'] : ['flag', 'Needs a plan'];
+    if (s.state === 'queued') return ['pend', busy ? `Waits for “${busy.name.slice(0, 30)}”` : 'Starting…'];
+    if (s.state === 'running') return ['pend', at >= 0 ? `Task ${at + 1} of ${n} · ${STEP[s.tasks[at].step] || 'Working'}` : 'Final check'];
+    if (stopped(s)) return ['bad', 'Stopped · needs a look'];
+    if (s.state === 'paused') return ['flag', 'Paused'];
+    if (s.state === 'ready') return ['ok', 'Ready to merge'];
+    return ['ok', `Merged into ${s.target}`];
+  }
+  const sprintLane = s => s.state === 'merged' ? 'done' : s.state === 'ready' ? 'ready' : stopped(s) || sprintLive(s).some(x => x.asks.length) ? 'need' : s.state === 'draft' ? 'plan' : 'prog';
+  function sprintCard(p, s) {
+    const n = s.tasks.length, done = s.tasks.filter(t => t.state === 'verified').length, [k, t] = sprintStatus(s);
+    return `<button type="button" class="scard k-${k}" data-act="go" data-v="board" data-p="${p.id}" data-job="${s.id}">
+      <span class="sct">${esc(s.name)}</span><span class="scs ${k}">${esc(t)}</span>
+      ${n ? `<span class="scp"><progress class="pbar" value="${done}" max="${n}" aria-label="${done} of ${n} tasks done"></progress><span class="sm muted">${done}/${n}</span></span>` : ''}
+      <span class="scm sm muted"><span class="tag branch">→ ⎇ ${esc(s.target)}</span>${n ? `<span>${n} task${n === 1 ? '' : 's'}</span>` : ''}</span></button>`;
+  }
+  function sprintColumns(p) {
+    const lanes = { plan: [], prog: [], need: [], ready: [], done: [] };
+    for (const s of sprintsOf(p)) lanes[sprintLane(s)].push(s);
+    const COLS = [['plan', 'Planning', 'Claude plans; you check the tasks'], ['prog', 'In progress', 'Building, testing, reviewing'], ['need', 'Needs you', 'Questions and stopped sprints'], ['ready', 'Ready to merge', 'Built, checked and reviewed'], ['done', 'Done', 'Merged into your branch']];
+    return `<div class="board"><div class="cols5">${COLS.map(([k, title, hint]) => `<section class="lane l-${k}" aria-label="${title}"><h4><span class="ldot"></span>${title}<span class="cnt0">${lanes[k].length}</span></h4><span class="lhint">${hint}</span>${lanes[k].slice(0, k === 'done' ? 8 : 50).map(s => sprintCard(p, s)).join('') || `<span class="lempty">${k === 'plan' ? btn('+ New sprint', 'sprint-new', `data-p="${p.id}"`, 'g sm') : 'Nothing here'}</span>`}</section>`).join('')}</div></div>`;
   }
   function drawer(p) {
     return `<aside class="drawer" aria-label="Quick chat"><div class="dhead"><div class="col grow"><b>Quick chat</b><span class="sm muted">Small fixes right in your folder${p.branch ? ` on ⎇ ${esc(p.branch)}` : ''}. Undo anytime.</span></div>${permButton(p)}<button type="button" class="btn g" data-act="drawer-close" aria-label="Close chat">✕</button></div>
@@ -321,14 +346,13 @@
   }
   function viewBoard(p) {
     const app = state.work.apps[p.id], r = ready(p).length, list = sprintsOf(p), s = pickSprint(p), u = drawerOpen ? 0 : unread(p), chatBusy = !!liveOf(p.id + ':talk');
-    const picker = list.length > 1 ? `<select class="inp pick" id="sprint-pick" data-p="${p.id}" aria-label="Sprint">${list.map(x => `<option value="${x.id}" ${x === s ? 'selected' : ''}>${x.state === 'merged' ? '✓ ' : ''}${esc(x.name.slice(0, 50))}</option>`).join('')}</select>` : '';
-    const head = `<div class="phead">${backBtn()}<div class="col grow"><h2>${esc(p.name)}</h2><span class="row sm muted">${branchTag(p)}<span class="mono hide-m ell">${esc(p.root)}</span></span></div>${picker}
+    const head = `<div class="phead">${backBtn()}<div class="col grow"><h2>${esc(p.name)}</h2><span class="row sm muted">${branchTag(p)}<span class="mono hide-m ell">${esc(p.root)}</span></span></div>
       ${btn('+ <span class="hide-m">New sprint</span>', 'sprint-new', `data-p="${p.id}" aria-label="New sprint"`, 'p')}
       ${btn(`▶<span class="hide-m">${app?.state === 'running' ? ' App running' : ' Run app'}</span>`, 'go', `data-v="run" data-p="${p.id}" aria-label="${app?.state === 'running' ? 'App running' : 'Run app'}"`)}
       ${p.jobs.length ? btn(`<span class="hide-m">Changes</span>${r ? ` <span class="cnt">${r}</span>` : ''}`, 'go', `data-v="changes" data-p="${p.id}" aria-label="Changes"`) : ''}
       <button type="button" class="btn ${drawerOpen ? 'on' : ''}" data-act="drawer" aria-expanded="${drawerOpen}" aria-label="Quick chat">💬<span class="hide-m"> Chat</span>${chatBusy ? ' <span class="spin sm"></span>' : u ? ` <span class="cnt">${u}</span>` : ''}</button>
       <button type="button" class="btn g" data-act="settings" data-p="${p.id}" aria-label="Project settings">⋯</button></div>`;
-    const body = s ? sprintBoard(p, s) : `<div class="wrap"><div class="card empty"><h2>No sprints yet</h2><p class="muted">A sprint is a bigger piece of work. Claude splits your goal into tasks; each task is built, tested and reviewed in its own branch, then you merge it all at once.</p>${btn('+ New sprint', 'sprint-new', `data-p="${p.id}"`, 'p')}<p class="sm muted">Quick fixes go in the chat: 💬 Chat, top right.</p></div></div>`;
+    const body = s ? sprintDetail(p, s) : list.length ? sprintColumns(p) : `<div class="wrap"><div class="card empty"><h2>No sprints yet</h2><p class="muted">A sprint is a bigger piece of work. Claude splits your goal into tasks; each task is built, tested and reviewed in its own branch, then you merge it all at once.</p>${btn('+ New sprint', 'sprint-new', `data-p="${p.id}"`, 'p')}<p class="sm muted">Quick fixes go in the chat: 💬 Chat, top right.</p></div></div>`;
     return `<div class="proj"><div class="boardpane">${head}<div class="page">${body}</div></div>${drawerOpen ? drawer(p) : ''}</div>`;
   }
   function taskDetail(p, s, t) {
@@ -526,7 +550,7 @@
       if (JSON.stringify(next && [next.scope, next.q]) !== JSON.stringify(slash && [slash.scope, slash.q])) { slash = next; drafts[e.target.id] = e.target.value; render(); }
     }
     if (e.target.id) drafts[e.target.id] = e.target.value; if (e.target.id === 'add-q') openAdd(); if (e.target.matches('textarea.box')) { e.target.style.height = 'auto'; e.target.style.height = Math.min(200, e.target.scrollHeight) + 'px'; } });
-  document.addEventListener('change', e => { if (e.target.id === 'sprint-pick') { go('board', e.target.dataset.p, e.target.value); return; } if (e.target.id) drafts[e.target.id] = e.target.value; });
+  document.addEventListener('change', e => { if (e.target.id) drafts[e.target.id] = e.target.value; });
   document.addEventListener('keydown', e => {
     if (slash && e.target.matches?.('textarea.box')) {
       const n = slash.items?.length || 0;
