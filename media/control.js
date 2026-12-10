@@ -178,10 +178,11 @@
   }
   const branchTag = p => p.branch ? `<span class="tag branch" title="Current branch: quick changes land here">⎇ ${esc(p.branch)}</span>` : '';
   // The / menu: Claude Code's own commands for this project (built-in, yours, skills, plugins), plus /clear.
-  let slash = null; const asked = new Set();
+  let slash = null; const asked = new Set(), loading = new Set();
   const OWN = [{ name: 'clear', description: 'Start a fresh conversation (the messages above stay visible)' }];
   function slashList(p) {
-    if (!p.commands && !asked.has(p.id)) { asked.add(p.id); command('talk.commands', {}, p.id).then(r => { p.commands = { list: r.commands }; render(); }, () => undefined); }
+    // Once per page load: the server answers from its cache, or refreshes it when the Claude setup changed.
+    if (!asked.has(p.id)) { asked.add(p.id); loading.add(p.id); command('talk.commands', {}, p.id).then(r => { p.commands = { list: r.commands }; }, () => undefined).finally(() => { loading.delete(p.id); render(); }); }
     const seen = new Set(OWN.map(c => c.name)), all = [...OWN, ...(p.commands?.list || []).filter(c => !seen.has(c.name))];
     const q = slash.q.toLowerCase();
     return all.filter(c => c.name.toLowerCase().includes(q)).sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q))).slice(0, 50);
@@ -189,7 +190,7 @@
   function slashMenu(p) {
     if (!slash || slash.scope !== p.id) return '';
     const list = slashList(p); slash.items = list; slash.idx = Math.min(slash.idx, Math.max(0, list.length - 1));
-    return `<div class="slash" id="slash" role="listbox" aria-label="Commands">${list.map((c, i) => `<button type="button" role="option" aria-selected="${i === slash.idx}" class="${i === slash.idx ? 'on' : ''}" data-act="slash-pick" data-name="${esc(c.name)}"><span class="nm">/${esc(c.name)}</span>${c.argumentHint ? `<span class="ds mono">${esc(c.argumentHint)}</span>` : ''}<span class="ds">${esc(c.description)}</span></button>`).join('') || `<div class="hint">${p.commands ? 'No command matches.' : 'Loading commands…'}</div>`}</div>`;
+    return `<div class="slash" id="slash" role="listbox" aria-label="Commands">${list.map((c, i) => `<button type="button" role="option" aria-selected="${i === slash.idx}" class="${i === slash.idx ? 'on' : ''}" data-act="slash-pick" data-name="${esc(c.name)}"><span class="nm">/${esc(c.name)}</span>${c.argumentHint ? `<span class="ds mono">${esc(c.argumentHint)}</span>` : ''}<span class="ds">${esc(c.description)}</span></button>`).join('') || `<div class="hint">${loading.has(p.id) || !p.commands ? 'Loading your commands…' : 'No command matches.'}</div>`}</div>`;
   }
   // Side by side: the running app in a panel next to the chat. Built once per link, never re-rendered with the
   // page, so the app keeps its state while chats update.
@@ -345,8 +346,19 @@
     const COLS = [['plan', 'Planning', 'Claude plans; you check the tasks'], ['prog', 'In progress', 'Building, testing, reviewing'], ['need', 'Needs you', 'Questions and stopped sprints'], ['ready', 'Ready to merge', 'Built, checked and reviewed'], ['done', 'Done', 'Merged into your branch']];
     return `<div class="board"><div class="cols5">${COLS.map(([k, title, hint]) => `<section class="lane l-${k}" aria-label="${title}"><h4><span class="ldot"></span>${title}<span class="cnt0">${lanes[k].length}</span></h4><span class="lhint">${hint}</span>${lanes[k].slice(0, k === 'done' ? 8 : 50).map(s => sprintCard(p, s)).join('') || `<span class="lempty">${k === 'plan' ? btn('+ New sprint', 'sprint-new', `data-p="${p.id}"`, 'g sm') : 'Nothing here'}</span>`}</section>`).join('')}</div></div>`;
   }
+  // How full Claude's memory of this chat is, out of the model's window. Like Claude Code, Claude compacts by itself
+  // when it gets near full; Compact does it now, New session forgets everything.
+  const windowOf = p => /\[1m\]|1m$/i.test(p.model || '') ? 1_000_000 : 200_000;
+  function contextRing(p) {
+    const W = windowOf(p), used = p.talk.contextTokens || 0, f = Math.min(1, used / W), C = 2 * Math.PI * 8, k = f > .85 ? 'bad' : f > .6 ? 'flag' : 'ok', busy = !!liveOf(p.id + ':talk'), key = 'ctx-' + p.id, open = menu === key;
+    const kt = n => n >= 1000 ? Math.round(n / 1000) + 'k' : String(n);
+    const pop = open ? `<div class="popover" role="menu" aria-label="Chat memory"><b class="sm">Chat memory</b><span class="sm muted">${used ? `${kt(used)} of ${kt(W)} used (${Math.round(f * 100)}%). Claude compacts by itself when it gets full, like Claude Code.` : 'Nothing remembered yet.'}</span>
+      <button type="button" class="popt" role="menuitem" data-act="say" data-scope="${p.id}" data-text="/compact" ${busy || !used ? 'disabled' : ''}><span class="grow"><b>Compact</b><span class="sm muted">Claude keeps a short summary and frees memory.</span></span></button>
+      <button type="button" class="popt" role="menuitem" data-act="say" data-scope="${p.id}" data-text="/clear" ${busy ? 'disabled' : ''}><span class="grow"><b>New session</b><span class="sm muted">Start fresh. Messages stay visible here.</span></span></button></div>` : '';
+    return `<span class="popwrap"><button type="button" class="btn g icon ring ${k}" data-act="ctx-menu" data-key="${key}" aria-haspopup="menu" aria-expanded="${open}" aria-label="Chat memory ${Math.round(f * 100)}% full" title="Chat memory: ${kt(used)} of ${kt(W)}"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="var(--line)" stroke-width="3"/><circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray="${(f * C).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 10 10)"/></svg></button>${pop}</span>`;
+  }
   function drawer(p) {
-    return `<aside class="drawer" aria-label="Quick chat"><div class="dhead"><div class="col grow"><b>Quick chat</b><span class="sm muted">Small fixes right in your folder${p.branch ? ` on ⎇ ${esc(p.branch)}` : ''}. Undo anytime.</span></div>${permButton(p)}<button type="button" class="btn g" data-act="drawer-close" aria-label="Close chat">✕</button></div>
+    return `<aside class="drawer" aria-label="Quick chat"><div class="dhead"><div class="col grow"><b>Quick chat</b><span class="sm muted">Small fixes right in your folder${p.branch ? ` on ⎇ ${esc(p.branch)}` : ''}. Undo anytime.</span></div>${contextRing(p)}${permButton(p)}<button type="button" class="btn g" data-act="drawer-close" aria-label="Close chat">✕</button></div>
       <div class="msgs" id="msgs">${p.talk.messages.length ? bubbles(p.talk, p) : `<div class="empty"><h2>Quick fixes for ${esc(p.name)}</h2><p class="muted">Small requests are done right away in your folder and can be undone. For bigger work, start a sprint.</p></div>`}${liveBubble(p.id + ':talk')}</div>${composer(p.id, p)}</aside>`;
   }
   function viewBoard(p) {
@@ -508,6 +520,7 @@
       if (act === 'stop') { await (d.key === 'main' ? command('main.stop') : command('talk.stop', {}, d.key.split(':')[0])); return; }
       if (act === 'allow') { await command('work.answer', { key: d.key, id: d.id, choice: d.choice }); return; }
       if (act === 'allow-always') { const pid = d.key.split(':')[0]; await command('project.permission', { mode: 'auto' }, pid); await command('work.answer', { key: d.key, id: d.id, choice: 'allow' }); toast('This chat now runs commands without asking. Change it with the shield icon.'); return; }
+      if (act === 'ctx-menu') { menu = menu === d.key ? '' : d.key; render(); return; }
       if (act === 'prompts-menu') { menu = menu === d.key ? '' : d.key; render(); document.querySelector('.ppop .popt')?.focus(); return; }
       if (act === 'perm-menu') { menu = menu === d.p ? '' : d.p; render(); document.querySelector('.popt.on')?.focus(); return; }
       if (act === 'perm') { menu = ''; await command('project.permission', { mode: d.mode }, d.p); toast(`Permissions: ${PERM[d.mode].t}`); return; }

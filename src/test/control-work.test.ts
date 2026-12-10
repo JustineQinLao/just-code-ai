@@ -354,3 +354,38 @@ test('the /jc:sprint skill ships in the project .justcode folder and loads in qu
     assert.equal(await g.git(f.root, ['status', '--porcelain']), '', 'nothing outside .justcode/ (which Git ignores) is added');
   } finally { await s.close(); f.clean(); }
 });
+
+test('the / menu refreshes when the Claude setup changes (a plugin installed), not only after 6 hours', async () => {
+  const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps), home = process.env.HOME;
+  const fakeHome = path.join(f.dir, 'home'); fs.mkdirSync(path.join(fakeHome, '.claude', 'plugins'), { recursive: true }); process.env.HOME = fakeHome;
+  try {
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId, p = s.store.project(id);
+    p.commands = { at: Date.now() - 60_000, list: [{ name: 'jc:sprint', description: 'x' }, { name: 'old', description: 'cached' }] };
+    assert.deepEqual(((await cmd(s, 'talk.commands', id)) as any).commands.map((c: any) => c.name), ['jc:sprint', 'old'], 'unchanged setup: cached list');
+    fs.writeFileSync(path.join(fakeHome, '.claude', 'plugins', 'installed_plugins.json'), '{}');
+    assert.deepEqual(((await cmd(s, 'talk.commands', id)) as any).commands.map((c: any) => c.name), ['review', 'my-skill'], 'plugin installed after the list was made: fresh list');
+  } finally { process.env.HOME = home; await s.close(); f.clean(); }
+});
+
+test('the snapshot tells the page how full the quick chat context is', async () => {
+  const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps);
+  try {
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId, p = s.store.project(id);
+    p.talk.contextTokens = 34_000;
+    assert.equal(s.snapshot().projects.find(x => x.id === id)!.talk.contextTokens, 34_000);
+  } finally { await s.close(); f.clean(); }
+});
+
+test('a big quick chat keeps its session like Claude Code (which compacts by itself); /compact goes to Claude', async () => {
+  const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps);
+  try {
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId, p = s.store.project(id);
+    p.talk.sessionId = 'kept'; p.talk.contextTokens = 150_000;
+    await cmd(s, 'talk.send', id, { text: '/compact' });
+    await waitFor(() => p.talk.messages.some(m => m.role !== 'user'));
+    const o = opts.filter(x => x.label === p.name).pop()!;
+    assert.deepEqual([o.sessionId, o.resume], ['kept', true], 'same session, resumed');
+    assert.equal(prompts[prompts.length - 1], '/compact', 'Claude Code handles /compact itself');
+    assert.ok(p.talk.messages.some(m => m.role === 'assistant'), 'a reply is shown');
+  } finally { await s.close(); f.clean(); }
+});

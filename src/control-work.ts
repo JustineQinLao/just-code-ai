@@ -148,7 +148,8 @@ export class ControlWork {
     if (!bin) throw new Error('Claude Code was not found. Install it and sign in, then try again.');
     const exists = this.deps.sessionExists ?? sessionExists;
     let id = o.talk.sessionId;
-    if (id && (!exists(o.cwd, id) || (o.talk.contextTokens ?? 0) > 80_000)) id = undefined;
+    // Like Claude Code: one session that Claude compacts by itself near the model's limit (or on /compact).
+    if (id && !exists(o.cwd, id)) id = undefined;
     const fresh = !id; o.talk.sessionId = id ?? uid();
     const session: AgentSession = (this.deps.makeSession ?? ((x: SessionOptions) => new Session(x)))({
       // personal: the user's own Claude setup (their commands, skills, plugins, CLAUDE.md) like the Claude Code terminal.
@@ -219,7 +220,7 @@ export class ControlWork {
       await g.exclude(p.root, false);
       const branch = await g.currentBranch(p.root), before = await snapTree(p.root);
       const r = await this.turn(key, { cwd: p.root, talk: p.talk, model: p.model, effort: p.effort, label: p.name, readOnly, anyCommand: mode === 'auto', guard: chatGuard(p.root, p.root, readOnly), append, prompt: text, personal: true, plugins: [ensureCenterPlugin(p.root)], onCommands: list => { p.commands = { at: Date.now(), list }; } });
-      msg.text = r.text || 'Done.';
+      msg.text = r.text || (/^\/compact\b/.test(text.trim()) ? 'Compacted. Claude keeps a short summary of this chat and has room again.' : 'Done.');
       const sp = sprintFromText(msg.text);
       if (sp) {
         const made = this.store.createSprint(p, sp.name, sp.goal, branch, sp.goal);

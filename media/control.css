@@ -134,3 +134,6 @@ body.with-split #rail{width:220px}
 .drawer .chint{display:none}@container (min-width:380px){.drawer .chint{display:inline}}.drawer{container-type:inline-size}
 @media (max-width:760px){.chint{display:none}}
 #slash .ds.mono{flex:none;white-space:nowrap}
+.btn.ring{color:var(--ok)}.btn.ring.flag{color:var(--flag)}.btn.ring.bad{color:var(--bad)}.btn.ring svg{display:block}
+.dhead .popover{right:0;left:auto}.popt:disabled{opacity:.45;cursor:default}
+.dhead{position:relative}.dhead .popwrap{position:static}.dhead .popover{left:12px;right:12px;width:auto;top:calc(100% - 4px)}
