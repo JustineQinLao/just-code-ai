@@ -7,7 +7,7 @@ import * as os from 'os';
 import { spawn, execFile, ChildProcess } from 'child_process';
 import { runPlans } from './control-run';
 import { Session, SessionOptions, TurnEnd, Answer } from './session';
-import { claudeBin, claudeEnv, sessionExists } from './claude';
+import { claudeBin, claudeEnv, sessionExists, setupChangedSince } from './claude';
 import { ControlStore, ControlProject, Talk, Job, uid, sprintFromText } from './control-store';
 import { controlGuard, AgentSession, RuntimeDeps } from './control-runtime';
 import { linkSettings } from './control-settings';
@@ -129,7 +129,7 @@ export class ControlWork {
   readonly live = new Map<string, AgentSession>();
   readonly apps = new Map<string, AppRun>();
   private closed = false;
-  constructor(readonly store: ControlStore, private acquire: (p: ControlProject) => void, private deps: RuntimeDeps = {}, private stateDir = store.dir) {}
+  constructor(readonly store: ControlStore, private deps: RuntimeDeps = {}, private stateDir = store.dir) {}
   private emit() { this.store.events.emit('change'); }
   view() {
     return {
@@ -204,7 +204,6 @@ export class ControlWork {
       p.talk.messages.push({ id: uid(), role: 'user', text, at: Date.now() }, { id: uid(), role: 'assistant', text: 'Started a fresh conversation. Claude no longer remembers the messages above.', at: Date.now() });
       this.store.save(); return;
     }
-    this.acquire(p);
     p.talk.messages.push({ id: uid(), role: 'user', text, at: Date.now() }); this.store.save();
     void this.run(p, text, big, key).catch(e => { p.talk.messages.push({ id: uid(), role: 'error', text: String(e.message), at: Date.now() }); this.store.event(p, `Chat: ${e.message}`); });
   }
@@ -332,7 +331,8 @@ export class ControlWork {
   // close it. Costs no tokens. Cached on the project; refreshed after each chat turn as well.
   async commands(p: ControlProject) {
     // A list from before the /jc:sprint skill existed is refreshed once.
-    if (p.commands && Date.now() - p.commands.at < 6 * 3_600_000 && p.commands.list.some(c => c.name === 'jc:sprint')) return p.commands.list;
+    // Also refreshed when a plugin, skill or command was installed or changed since it was cached.
+    if (p.commands && Date.now() - p.commands.at < 6 * 3_600_000 && p.commands.list.some(c => c.name === 'jc:sprint') && !setupChangedSince(p.commands.at, p.root)) return p.commands.list;
     const bin = this.deps.bin?.() ?? claudeBin(''); if (!bin) return [];
     const session: AgentSession = (this.deps.makeSession ?? ((x: SessionOptions) => new Session(x)))({
       bin, cwd: p.root, sessionId: uid(), resume: false, mode: 'default', model: p.model, isolatedSettings: false, personal: true,

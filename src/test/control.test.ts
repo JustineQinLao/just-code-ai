@@ -381,3 +381,19 @@ test('a sprint cannot be deleted while Claude is still working in it; a late pla
     assert.equal(p.sprints.length,1);
   } finally {await service.close();f.clean();}
 });
+
+test('the control center works in a project the Devin board has open and never takes or changes its runner lock', async () => {
+  const f=await fixture(), service=new ControlService(path.join(f.dir,'state'),{bin:()=>'/fake/claude',makeSession:o=>new FakeSession(o)});
+  try {
+    const p=await project(service,f.root), lock=path.join(f.root,'.justcode','runner.lock');
+    fs.mkdirSync(path.dirname(lock),{recursive:true}); fs.writeFileSync(lock,'1'); // a live process (launchd) holds it
+    await service.command({commandId:uid(),type:'talk.send',projectId:p.id,payload:{text:'edit the readme'}});
+    await waitFor(()=>p.talk.messages.some(m=>m.role!=='user'));
+    assert.notEqual(p.talk.messages.at(-1)!.role,'error',p.talk.messages.at(-1)!.text);
+    const s=service.store.createSprint(p,'S','G','main','works'); s.tasks=[{id:'t',title:'build',acceptance:'works',dependsOn:[],state:'todo'}];
+    await service.command({commandId:uid(),type:'sprint.run',projectId:p.id,sprintId:s.id,revision:s.revision,payload:{}});
+    await waitFor(()=>['ready','blocked'].includes(s.state)); assert.equal(s.state,'ready',s.error);
+    await service.command({commandId:uid(),type:'sprint.merge',projectId:p.id,sprintId:s.id,payload:{head:s.verifiedHead,target:s.verifiedTarget}});
+    assert.equal(s.state,'merged'); assert.equal(fs.readFileSync(lock,'utf8'),'1','the board lock is left alone');
+  } finally {await service.close();f.clean();}
+});

@@ -82,25 +82,9 @@ export class ControlRuntime {
   answer(id: string, answer: Answer) {
     if (!this.live.get(id)?.answer(answer)) throw new Error('This question has expired or belongs to a different session.');
   }
-  private leaseFile(p: ControlProject) { return path.join(p.root, '.justcode', 'runner.lock'); }
-  acquire(p: ControlProject) {
-    if (this.owners.has(p.id)) return;
-    const file = this.leaseFile(p);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    if (fs.existsSync(file)) {
-      const owner = Number(fs.readFileSync(file, 'utf8').trim());
-      let alive = true;
-      try { process.kill(owner, 0); } catch (e: any) { alive = e.code !== 'ESRCH'; }
-      if (alive) throw new Error(`This project is owned by another JustCode process (PID ${owner}). Close its legacy board, or if that process is gone, delete .justcode/runner.lock in the project and try again.`);
-      fs.unlinkSync(file);
-    }
-    fs.writeFileSync(file, String(process.pid), { flag: 'wx', mode: 0o600 });
-    this.owners.add(p.id);
-  }
-  private assertOwner(p: ControlProject) {
-    this.acquire(p);
-    if (fs.readFileSync(this.leaseFile(p), 'utf8').trim() !== String(process.pid)) throw new Error('Project ownership changed. Execution stopped.');
-  }
+  // The control center never takes the project's runner.lock: that lock belongs to the editor board (which keeps it
+  // while a project is open there) and guards the board's own tasks, which the center never touches. Sprints work in
+  // their own folder; the final merge is a fast-forward that Git itself refuses if anything is in the way.
   // Policy checks only: no $ caps (subscription use; JustCode never shows or enforces spend for sprints).
   private allowed(p: ControlProject) {
     const policy = loadPolicy(p.root);
@@ -113,7 +97,6 @@ export class ControlRuntime {
   async turn(p: ControlProject, s: ControlSprint, key: string, cwd: string, prompt: string, readOnly: boolean, sessionId?: string, effort = 'low'): Promise<TurnEnd> {
     if (this.closed) throw new Error('Service is stopping.');
     if (this.live.has(key)) throw new Error('This conversation is already responding.');
-    this.assertOwner(p);
     await g.exclude(p.root, false);
     const bin = this.deps.bin?.() ?? claudeBin('');
     if (!bin) throw new Error('Claude Code was not found. Install/sign in to Claude Code, then try again.');
@@ -178,7 +161,7 @@ export class ControlRuntime {
     validateTasks(s.tasks); contextFor(p, s);
     if (s.approvedRevision !== s.revision) throw new Error('Approve the current plan before running.');
     if (s.state === 'merged' || s.state === 'running' || s.state === 'ready') throw new Error('This sprint cannot be queued in its current state.');
-    this.acquire(p); this.allowed(p);
+    this.allowed(p);
     s.state = 'queued'; s.error = undefined;
     this.store.event(p, 'Sprint queued for sequential execution', s); this.pump();
   }
@@ -203,7 +186,7 @@ export class ControlRuntime {
   busy(s: ControlSprint) { return this.working === s.id || [...this.live.keys()].some(k => k.startsWith(s.id + ':')); }
   private ensureRunning(s: ControlSprint) { if (s.state !== 'running' || this.closed) throw new Error('Sprint paused.'); }
   private async checkpoint(p: ControlProject, s: ControlSprint, title: string) {
-    this.ensureRunning(s); this.assertOwner(p);
+    this.ensureRunning(s);
     await g.commitAll(s.worktree!, `feat: ${title.slice(0, 180)}`, true);
     return g.git(s.worktree!, ['rev-parse', 'HEAD']);
   }
@@ -235,7 +218,7 @@ export class ControlRuntime {
     this.store.save(); return { pass: report.pass === true && report.issues.length === 0, issues: report.issues as string[] };
   }
   async execute(p: ControlProject, s: ControlSprint) {
-    this.assertOwner(p); s.state = 'running'; s.verifiedHead = undefined; s.verifiedTarget = undefined;
+    s.state = 'running'; s.verifiedHead = undefined; s.verifiedTarget = undefined;
     await g.exclude(p.root, false);
     const controller = new AbortController(); this.controllers.set(s.id, controller);
     s.phase = 'Preparing isolated sprint'; this.store.save();
@@ -307,7 +290,6 @@ export class ControlRuntime {
     return (await g.git(s.worktree, ['diff', '--no-ext-diff', '--no-color', s.verifiedTarget ?? s.baseHead])).slice(0, 300000);
   }
   async merge(p: ControlProject, s: ControlSprint, head: string, target: string) {
-    this.assertOwner(p);
     if (s.state !== 'ready' || !head || head !== s.verifiedHead || target !== s.verifiedTarget || s.approvedRevision !== s.revision)
       throw new Error('Approve a currently verified sprint candidate.');
     if (await g.git(s.worktree!, ['rev-parse', 'HEAD']) !== head || await g.git(p.root, ['rev-parse', `refs/heads/${s.target}`]) !== target) {

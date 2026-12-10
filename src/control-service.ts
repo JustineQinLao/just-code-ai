@@ -34,7 +34,7 @@ export class ControlService {
   private serial: Promise<unknown> = Promise.resolve();
   constructor(dir: string, deps: RuntimeDeps = {}) {
     this.store = new ControlStore(dir); this.store.recover(); this.runtime = new ControlRuntime(this.store, deps);
-    this.work = new ControlWork(this.store, p => this.runtime.acquire(p), deps, dir);
+    this.work = new ControlWork(this.store, deps, dir);
     for (const p of this.store.data.projects) if (fs.existsSync(p.root)) void this.work.prune(p).catch(() => undefined);
   }
   // Ways to start each project, re-read at most every 10 seconds (snapshots are frequent).
