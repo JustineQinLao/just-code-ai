@@ -59,11 +59,17 @@
   async function api(url, data) {
     const r = await fetch(url, data === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
     const v = await r.json().catch(() => ({}));
-    if (r.status === 401) { signedOut(v.error); throw new Error(v.error || 'Signed out.'); }
+    if (r.status === 401) { signedOut(v.error, v.command); throw new Error(v.error || 'Signed out.'); }
     if (!r.ok) throw new Error(v.error || 'Request failed'); return v;
   }
   let stream;
-  function signedOut(why) { stream?.close(); state = null; $('#rail').innerHTML = ''; $('#top').innerHTML = '<div class="logo"><span class="mk">{}</span>JustCode</div>'; $('#main').innerHTML = `<div class="empty"><h1>Sign in again</h1><p class="muted">${esc(why || 'Your sign-in ended, for example because JustCode restarted.')}</p><p>Run <code>just-code-ai open</code> in a terminal for a fresh link.</p></div>`; }
+  let signedOutShown = false;
+  function signedOut(why, cmd) {
+    signedOutShown = true;
+    stream?.close(); state = null; $('#rail').innerHTML = ''; $('#top').innerHTML = '<div class="logo"><span class="mk">{}</span>JustCode</div>';
+    $('#main').innerHTML = `<div class="empty"><h1>Sign in again</h1><p class="muted">${esc(why || 'Your sign-in ended, for example because JustCode restarted.')}</p>${cmd ? `<p>Paste this in Terminal for a fresh link:</p><div class="cmdbox"><code>${esc(cmd)}</code><button type="button" class="btn p" id="copycmd">Copy</button></div><p class="sm muted">Open Terminal: press ⌘ Space, type Terminal, press Return. Paste with ⌘ V, then Return.</p>` : `<p>Scan the QR code on your computer to sign in.</p>`}</div>`;
+    $('#copycmd')?.addEventListener('click', async e => { try { await navigator.clipboard.writeText(cmd); } catch { const t = document.createElement('textarea'); t.value = cmd; document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); } e.target.textContent = 'Copied'; });
+  }
   const command = (type, payload = {}, projectId) => api('/api/command', { commandId: crypto.randomUUID(), type, projectId, payload });
 
   /* ---------- routing ---------- */
@@ -420,5 +426,5 @@
     stream.onmessage = e => { state = JSON.parse(e.data); online = true; render(); };
     stream.onerror = () => { online = false; render(); api('/api/state').then(v => { state = v; online = true; render(); }, () => undefined); };
   }
-  boot().catch(e => { $('#main').innerHTML = `<div class="empty"><h1>Connect to JustCode</h1><p>${esc(e.message)}</p><p>Run <code>just-code-ai open</code> for a fresh sign-in link.</p></div>`; });
+  boot().catch(e => { if (signedOutShown) return; $('#main').innerHTML = `<div class="empty"><h1>Connect to JustCode</h1><p>${esc(e.message)}</p><p>Is JustCode running? Start it in Terminal, then reload this page.</p></div>`; });
 })();

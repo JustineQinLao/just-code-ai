@@ -9,7 +9,7 @@ import { createHash } from 'crypto';
 import { ControlService } from '../control-service';
 import { ControlStore, contextFor, stableContext, pruneReceipts, uid, validateTasks } from '../control-store';
 import { controlGuard, AgentSession } from '../control-runtime';
-import { startControlServer } from '../control-server';
+import { startControlServer, openCommand } from '../control-server';
 import { SessionOptions, Answer } from '../session';
 import * as g from '../git';
 
@@ -134,7 +134,7 @@ test('local HTTP requires authentication and same-origin mutations; bootstrap is
     const r=http.request({host:'127.0.0.1',port:server.port,path:url,method,headers:{'content-type':'application/json',...headers}},res=>{let b='';res.on('data',c=>b+=c);res.on('end',()=>resolve({status:res.statusCode!,headers:res.headers,body:b}));});r.on('error',reject);r.end(body===undefined?undefined:JSON.stringify(body));
   });
   try {
-    assert.equal((await request('/api/state')).status,401);assert.equal((await request('/')).status,200);
+    const out=await request('/api/state');assert.equal(out.status,401);assert.ok(JSON.parse(out.body).command,'signed out: the page gets the command for a fresh link');assert.equal((await request('/')).status,200);
     assert.equal((await request('/api/state','GET',undefined,{host:'evil.example'})).status,403);
     const token=new URLSearchParams(new URL(server.link()).hash.slice(1)).get('connect');
     const origin=`http://127.0.0.1:${server.port}`;
@@ -257,4 +257,10 @@ test('legacy sprints are listed and copied as drafts without touching the old bo
     assert.deepEqual(s.tasks.map(t => t.title), ['open one']); assert.equal(s.state, 'draft'); assert.equal(s.approvedRevision, undefined);
     assert.equal(fs.readFileSync(file, 'utf8'), board);
   } finally { await service.close(); f.clean(); }
+});
+
+test('the sign-in command works even when just-code-ai is not on PATH',()=>{
+  assert.equal(openCommand('/x/out/cli.js',''),'node "/x/out/cli.js" open');
+  const bin=fs.mkdtempSync(path.join(os.tmpdir(),'jc-bin-'));fs.writeFileSync(path.join(bin,'just-code-ai'),'');
+  try{assert.equal(openCommand('/x/out/cli.js',bin),'just-code-ai open');}finally{fs.rmSync(bin,{recursive:true,force:true});}
 });

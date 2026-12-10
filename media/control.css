@@ -77,3 +77,5 @@ details summary{cursor:pointer;padding:6px 0}details .row{margin-top:6px}
 body.with-split #rail{width:220px}
 @media (max-width:760px){#split,#splitter{display:none!important}}
 #split[hidden],#splitter[hidden]{display:none}
+.cmdbox{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap;margin:8px auto;max-width:720px}
+.cmdbox code{background:var(--surface2,#eef0f3);border:1px solid var(--line,#dde1e6);border-radius:8px;padding:8px 12px;font-size:13px;user-select:all;word-break:break-all;text-align:left}

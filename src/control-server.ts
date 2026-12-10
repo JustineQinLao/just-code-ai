@@ -15,6 +15,11 @@ export interface PhoneOptions { hours?: number; linkMs?: number; ips?: () => str
 
 // One door per audience. "local" listens on 127.0.0.1 only. "phone" listens on the Wi-Fi address only while
 // phone access is on: it has its own one-time links and sessions, and turning it off signs every phone out.
+// How to get a fresh sign-in link on this computer: the installed command when it is on PATH, otherwise this CLI by its path.
+export function openCommand(script = process.argv[1] ?? '', pathEnv = process.env.PATH ?? '') {
+  const onPath = pathEnv.split(path.delimiter).some(d => d && fs.existsSync(path.join(d, 'just-code-ai')));
+  return onPath || !/cli\.js$/.test(script) ? 'just-code-ai open' : `node "${script}" open`;
+}
 interface Door { name: 'local' | 'phone'; sessions: Map<string, number>; links: Map<string, number>; clients: Set<http.ServerResponse>; hosts: () => string[]; cookie: string }
 
 export async function startControlServer(service: ControlService, port: number, media: string, bearer: string, onShutdown?: () => void, phoneOpts: PhoneOptions = {}): Promise<ControlServer> {
@@ -91,13 +96,15 @@ export async function startControlServer(service: ControlService, port: number, 
       const trusted = door.name === 'local' && typeof req.headers.authorization === 'string' && equal(req.headers.authorization, `Bearer ${bearer}`);
       const cookie = new RegExp(`(?:^|;\\s*)${door.cookie}=([a-f0-9]{64})(?:;|$)`).exec(req.headers.cookie ?? '')?.[1];
       const authenticated = trusted || !!cookie && (door.sessions.get(cookie) ?? 0) > Date.now();
+      // Signed out: the computer gets the exact command that makes a fresh link (the CLI may not be on PATH).
+      const denied = () => send(res, 401, door.name === 'phone' ? { error: 'Scan the QR code on your computer to sign in.' } : { error: 'Your sign-in ended, for example because JustCode restarted.', command: openCommand() });
       try {
         if (req.method === 'GET' && files[url.pathname]) {
           const [file, type] = files[url.pathname]; res.setHeader('content-type', `${type}; charset=utf-8`);
           res.end(fs.readFileSync(path.join(media, file))); return;
         }
         if (req.method === 'GET' && url.pathname === '/api/health') {
-          if (!authenticated) return send(res, 401, { error: 'Connect through a new sign-in link.' });
+          if (!authenticated) return denied();
           return send(res, 200, { service: 'justcode-control', pid: process.pid, version: 1, phone: door.name === 'phone' });
         }
         if (req.method === 'POST') {
@@ -109,14 +116,14 @@ export async function startControlServer(service: ControlService, port: number, 
           if (url.pathname === '/api/bootstrap') {
             const token = typeof body?.token === 'string' ? body.token : '';
             const expiry = door.links.get(token) ?? 0;
-            if (expiry < Date.now()) return send(res, 401, { error: door.name === 'phone' ? 'This phone link expired. Show a new QR code on your computer.' : 'Sign-in link expired. Run just-code-ai open again.' });
+            if (expiry < Date.now()) return send(res, 401, { error: door.name === 'phone' ? 'This phone link expired. Show a new QR code on your computer.' : 'Sign-in link expired.', command: openCommand() });
             door.links.delete(token); const session = secret();
             const until = door.name === 'phone' ? phone!.until : Date.now() + 12 * 3_600_000;
             door.sessions.set(session, until);
             res.setHeader('set-cookie', `${door.cookie}=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.max(1, Math.floor((until - Date.now()) / 1000))}`);
             return send(res, 200, { ok: true });
           }
-          if (!authenticated) return send(res, 401, { error: door.name === 'phone' ? 'Scan the QR code on your computer to sign in.' : 'Run just-code-ai open to sign in.' });
+          if (!authenticated) return denied();
           if (url.pathname === '/api/link' && trusted) return send(res, 200, { url: link() });
           if (url.pathname === '/api/stop' && trusted) { send(res, 200, { ok: true }); setImmediate(() => onShutdown?.()); return; }
           if (url.pathname === '/api/pick-folder') {
@@ -132,7 +139,7 @@ export async function startControlServer(service: ControlService, port: number, 
           }
           if (url.pathname === '/api/command') return send(res, 200, await service.command(body));
         }
-        if (!authenticated) return send(res, 401, { error: door.name === 'phone' ? 'Scan the QR code on your computer to sign in.' : 'Run just-code-ai open to sign in.' });
+        if (!authenticated) return denied();
         if (req.method === 'GET' && url.pathname === '/api/state') return send(res, 200, service.snapshot());
         if (req.method === 'GET' && url.pathname === '/api/events') {
           res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive' });
