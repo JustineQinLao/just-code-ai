@@ -89,7 +89,6 @@ export class ControlRuntime {
   private allowed(p: ControlProject) {
     const policy = loadPolicy(p.root);
     if (policy.errors.length) throw new Error(policy.errors.join('; '));
-    if (policy.policy.allowedModels.length && !policy.policy.allowedModels.includes(p.model)) throw new Error('Model is not allowed by the project policy.');
     if (policy.policy.forbidModes.includes('default')) throw new Error('Project policy forbids the service permission mode.');
   }
 
@@ -101,9 +100,13 @@ export class ControlRuntime {
     const bin = this.deps.bin?.() ?? claudeBin('');
     if (!bin) throw new Error('Claude Code was not found. Install/sign in to Claude Code, then try again.');
     const id = sessionId ?? uid();
+    // Each step has its own model (settings): planning chat, build and review are separate sessions.
+    const step = key.endsWith(':chat') ? 'plan' : key.endsWith(':review') ? 'review' : 'build', model = this.store.data.models?.[step] ?? p.model;
+    const allowedModels = loadPolicy(p.root).policy.allowedModels;
+    if (allowedModels.length && !allowedModels.includes(model)) throw new Error(`The project policy does not allow the ${step} model (${model}). Change it in Settings.`);
     const session: AgentSession = (this.deps.makeSession ?? (o => new Session(o)))({
       bin, cwd, sessionId: id, resume: !!sessionId && this.hasSession(cwd, id), mode: 'default',
-      model: p.model, effort, isolatedSettings: true, tools: readOnly ? ['Read', 'Glob', 'Grep', 'AskUserQuestion'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'AskUserQuestion'],
+      model, effort, isolatedSettings: true, tools: readOnly ? ['Read', 'Glob', 'Grep', 'AskUserQuestion'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'AskUserQuestion'],
       allowed: readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)', ...READ_ONLY_SHELL],
       rules: () => [], env: claudeEnv(), idleMs: 60_000, label: `${p.name} / ${s.name}`, readOnly,
       guard: controlGuard(p.root, cwd, readOnly),

@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { ControlStore, ControlProject, ControlSprint, ControlTask, ControlNote, textField, uid, validateTasks, contextFor, stableContext, planFromText } from './control-store';
+import { ControlStore, ControlProject, ControlSprint, ControlTask, ControlNote, textField, uid, validateTasks, contextFor, stableContext, planFromText, modelId } from './control-store';
 import { ControlRuntime, RuntimeDeps } from './control-runtime';
 import { ControlWork, onPath } from './control-work';
 import { runPlans, RunPlan } from './control-run';
@@ -61,7 +61,7 @@ export class ControlService {
         sprints: p.sprints.map(s => ({ ...s, chat: { ...s.chat, messages: s.chat.messages.slice(-50) } })),
         talk: { messages: p.talk.messages.slice(-80), contextTokens: p.talk.contextTokens ?? 0 }, jobs: p.jobs.slice(-30), runPlans: this.plans(p), branch: this.branch(p),
       })), events: recentPerProject(this.store.data.events, 100), live: this.runtime.view(),
-      main: { messages: this.store.data.main.messages.slice(-80) }, prompts: this.store.data.prompts, work: this.work.view() };
+      main: { messages: this.store.data.main.messages.slice(-80) }, prompts: this.store.data.prompts, models: this.store.data.models, work: this.work.view() };
   }
   command(c: ControlCommand): Promise<unknown> {
     const run = this.serial.then(() => this.apply(c)); this.serial = run.catch(() => undefined); return run;
@@ -122,6 +122,10 @@ export class ControlService {
     if (c.type === 'project.suggest') return { projects: findProjects(undefined, new Set(this.store.data.projects.map(p => p.root))) };
     if (c.type === 'main.send') { await this.work.mainSend(textField(v.text, 'Message')); return { accepted: true }; }
     if (c.type === 'main.stop') { this.work.stop('main'); return; }
+    if (c.type === 'settings.models') {
+      this.store.data.models = { plan: modelId(v.plan, 'Plan'), build: modelId(v.build, 'Build'), review: modelId(v.review, 'Review') };
+      this.store.save(); return;
+    }
     if (c.type === 'prompt.save') {
       const text = textField(v.text, 'Prompt', 500), projectId = v.projectId ? this.store.project(v.projectId).id : undefined;
       const old = this.store.data.prompts.find(x => x.id === v.id); if (v.id && !old) throw new Error('Unknown prompt.');
@@ -151,6 +155,7 @@ export class ControlService {
     }
     if (c.type === 'project.visit') { p.lastVisited = Math.min(Number(v.sequence) || 0, this.store.data.sequence); this.store.save(); return; }
     if (c.type === 'project.pin') { p.pinned = !p.pinned; this.store.save(); return; }
+    if (c.type === 'project.model') { p.model = modelId(v.model, 'Chat model'); this.store.event(p, `Chat model: ${p.model}`); return; }
     if (c.type === 'project.settings') {
       if (p.sprints.some(s => ['queued', 'running'].includes(s.state)) || this.runtime.view().some(x => p.sprints.some(s => x.id.startsWith(s.id + ':')))) throw new Error('Wait for active conversations and pause execution before changing settings.');
       const name = textField(v.name, 'Project name', 200), model = textField(v.model, 'Model', 200);

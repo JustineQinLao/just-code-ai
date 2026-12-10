@@ -60,7 +60,12 @@ export interface ControlData {
   version: 1; revision: number; sequence: number; projects: ControlProject[];
   events: ControlEvent[]; receipts: Record<string, Receipt>;
   main: Talk; prompts: SavedPrompt[];
+  // Sprint models, set once for all projects. Plan, build and review are separate sessions, so each keeps its own cache.
+  models: SprintModels;
 }
+export interface SprintModels { plan: string; build: string; review: string }
+export const DEFAULT_MODELS: SprintModels = { plan: 'opus', build: 'sonnet', review: 'sonnet' };
+export const modelId = (v: unknown, name: string) => { if (typeof v !== 'string' || !/^(?:sonnet|opus|haiku|fable|default|claude-[\w.-]+)(?:\[1m\])?$/.test(v)) throw new Error(`${name}: unknown model. Use sonnet, opus, haiku, fable or a claude- model ID.`); return v; };
 export const DEFAULT_PROMPTS = ['Run tests and fix', 'Review my changes', 'Explain this project simply', 'Update the README'];
 export const uid = () => randomUUID();
 export const textField = (value: unknown, name: string, max = 16000): string => {
@@ -100,10 +105,11 @@ export class ControlStore {
     if (fs.existsSync(this.file)) {
       this.data = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       if (this.data.version !== 1 || !Array.isArray(this.data.projects) || !this.data.receipts) throw new Error('Unsupported or corrupt control.json. Restore a backup; the file was not overwritten.');
-    } else this.data = { version: 1, revision: 0, sequence: 0, projects: [], events: [], receipts: {}, main: { messages: [] }, prompts: DEFAULT_PROMPTS.map(text => ({ id: uid(), text })) };
+    } else this.data = { version: 1, revision: 0, sequence: 0, projects: [], events: [], receipts: {}, main: { messages: [] }, prompts: DEFAULT_PROMPTS.map(text => ({ id: uid(), text })), models: { ...DEFAULT_MODELS } };
     // Fields added by the simple center; older files get empty defaults.
     this.data.main ??= { messages: [] };
     this.data.prompts ??= DEFAULT_PROMPTS.map(text => ({ id: uid(), text }));
+    this.data.models ??= { ...DEFAULT_MODELS };
     for (const p of this.data.projects) { p.talk ??= { messages: [] }; p.jobs ??= []; }
   }
   save() { pruneReceipts(this.data); this.data.revision++; atomicJson(this.file, this.data); this.events.emit('change'); }

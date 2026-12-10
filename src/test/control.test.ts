@@ -397,3 +397,20 @@ test('the control center works in a project the Devin board has open and never t
     assert.equal(s.state,'merged'); assert.equal(fs.readFileSync(lock,'utf8'),'1','the board lock is left alone');
   } finally {await service.close();f.clean();}
 });
+
+test('sprint steps use the models set once for all projects: plan, build and review', async () => {
+  const f=await fixture(), options:SessionOptions[]=[];
+  const service=new ControlService(path.join(f.dir,'state'),{bin:()=>'/fake/claude',makeSession:o=>{options.push(o);return new PlanSession(o);}});
+  try {
+    const p=await project(service,f.root);
+    assert.deepEqual(service.store.data.models,{plan:'opus',build:'sonnet',review:'sonnet'},'defaults: Opus plans, Sonnet builds and reviews');
+    await service.command({commandId:uid(),type:'settings.models',payload:{plan:'opus',build:'haiku',review:'sonnet'}});
+    await assert.rejects(service.command({commandId:uid(),type:'settings.models',payload:{plan:'gpt-4',build:'x y',review:'sonnet'}}),/model/i);
+    const { sprintId } = await send(service,'sprint.new',p.id,undefined,{goal:'Tiers'}) as any;
+    const s=service.store.sprint(p,sprintId); await waitFor(()=>s.tasks.length===2);
+    await send(service,'sprint.run',p.id,s.id,{},s.revision);
+    await waitFor(()=>['ready','blocked'].includes(s.state)); assert.equal(s.state,'ready',s.error);
+    const plan=options.find(o=>o.readOnly&&o.cwd===p.root)!, build=options.find(o=>!o.readOnly)!, review=options.filter(o=>o.readOnly&&o.cwd===s.worktree).pop()!;
+    assert.deepEqual([plan.model,build.model,review.model],['opus','haiku','sonnet']);
+  } finally {await service.close();f.clean();}
+});

@@ -161,7 +161,7 @@
     const pop = open ? `<div class="popover ppop" role="menu" aria-label="Saved prompts"><b class="sm">Saved prompts</b>${list.map(x => `<button type="button" class="popt" role="menuitem" data-act="say" data-scope="${scope}" data-text="${esc(x.text)}" ${busy ? 'disabled' : ''}>★<span class="grow">${esc(x.text)}</span></button>`).join('') || '<span class="sm muted">None yet.</span>'}<button type="button" class="popt" role="menuitem" data-act="go" data-v="prompts">＋<span class="grow">Save or edit prompts</span></button></div>` : '';
     return `<div class="composer"><form class="cbox" data-form="send" data-scope="${scope}">${p ? slashMenu(p) : ''}
       <textarea class="box" id="box-${scope}" rows="1" aria-label="Message" ${p ? 'aria-autocomplete="list" aria-controls="slash"' : ''} placeholder="${p ? `Ask Claude in ${esc(p.name)}…` : 'Ask about any project…'}">${esc(drafts['box-' + scope] || '')}</textarea>
-      <div class="ctools"><span class="popwrap">${btn(`★ Prompts${list.length ? ` <span class="cnt0">${list.length}</span>` : ''}`, 'prompts-menu', `data-key="${key}" aria-haspopup="menu" aria-expanded="${open}"`, 'cbtn')}${pop}</span>
+      <div class="ctools">${p ? modelChip(p) : ''}<span class="popwrap">${btn(`★ Prompts${list.length ? ` <span class="cnt0">${list.length}</span>` : ''}`, 'prompts-menu', `data-key="${key}" aria-haspopup="menu" aria-expanded="${open}"`, 'cbtn')}${pop}</span>
         <span class="grow"></span><span class="chint">${p ? '<kbd>/</kbd> commands · ' : ''}<kbd>↵</kbd> send</span>
         <button class="sendbtn" aria-label="Send" title="Send" ${busy ? 'disabled' : ''}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div></form></div>`;
   }
@@ -172,6 +172,9 @@
     read: { icon: svg('<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'), t: 'Read only', d: 'Claude only reads and answers. Nothing is changed.' },
   };
   let menu = '';
+  // Models as Claude Code names them. Sonnet is the everyday default; Opus thinks deeper at a higher cost.
+  const MODELS = [['sonnet', 'Sonnet', 'Everyday work. Fast and capable.'], ['opus', 'Opus', 'Hard problems and planning. Uses more.'], ['haiku', 'Haiku', 'Small, simple jobs. Cheapest.'], ['fable', 'Fable', 'Newest model, if your account has it.']];
+  const modelName = id => (MODELS.find(m => id === m[0] || String(id).startsWith(m[0] + '[')) || [id, id])[1] + (/\[1m\]/.test(id) ? ' 1M' : '');
   function permButton(p) {
     const cur = p.permission || 'ask', m = PERM[cur];
     return `<span class="popwrap"><button type="button" class="btn g icon ${cur !== 'ask' ? 'hot' : ''}" data-act="perm-menu" data-p="${p.id}" aria-haspopup="menu" aria-expanded="${menu === p.id}" aria-label="Permissions: ${m.t}" title="Permissions: ${m.t}">${m.icon}</button>${menu === p.id ? `<div class="popover" role="menu" aria-label="Permissions for this chat"><b class="sm">What may Claude do here?</b>${Object.entries(PERM).map(([k, x]) => `<button type="button" class="popt ${k === cur ? 'on' : ''}" role="menuitemradio" aria-checked="${k === cur}" data-act="perm" data-p="${p.id}" data-mode="${k}">${x.icon}<span class="grow"><b>${x.t}</b><span class="sm muted">${x.d}</span></span></button>`).join('')}</div>` : ''}</span>`;
@@ -313,7 +316,7 @@
     const asks = askCards(p, s, live);
     return `<div class="board detail">
       <div class="row">${btn('‹ All sprints', 'go', `data-v="board" data-p="${p.id}" data-job=""`, 'g')}</div>
-      <div class="card sbar"><div class="row between wrapf"><div class="col grow"><b class="sname">${esc(s.name)}</b><span class="row wrapf sm muted"><span>${n ? `${done} of ${n} done` : 'No tasks yet'} ·</span>${s.branch ? `<span class="tag branch">⎇ ${esc(s.branch)}</span><span>→</span>` : '<span>goes into</span>'}<span class="tag branch">⎇ ${esc(s.target)}</span>${s.noChecks ? chip('', 'No tests found') : ''}</span></div>${chip(st[0], st[1])}</div>
+      <div class="card sbar"><div class="row between wrapf"><div class="col grow"><b class="sname">${esc(s.name)}</b><span class="row wrapf sm muted"><span>${n ? `${done} of ${n} done` : 'No tasks yet'} ·</span>${s.branch ? `<span class="tag branch">⎇ ${esc(s.branch)}</span><span>→</span>` : '<span>goes into</span>'}<span class="tag branch">⎇ ${esc(s.target)}</span>${s.noChecks ? chip('', 'No tests found') : ''}</span><span class="sm muted">Plan ${esc(modelName(state.models.plan))} · build ${esc(modelName(state.models.build))} · review ${esc(modelName(state.models.review))}</span></div>${chip(st[0], st[1])}</div>
         ${n ? `<progress class="pbar" value="${done}" max="${n}" aria-label="${done} of ${n} tasks done"></progress>` : ''}${banner}<div class="row wrapf">${acts}</div></div>
       ${others.map(x => `<div class="banner flag"><div class="grow"><b>“${esc(x.name)}” needs your OK</b></div>${btn('Open it', 'go', `data-v="board" data-p="${p.id}" data-job="${x.id}"`, 'p')}</div>`).join('')}
       ${plan}
@@ -349,6 +352,11 @@
   // How full Claude's memory of this chat is, out of the model's window. Like Claude Code, Claude compacts by itself
   // when it gets near full; Compact does it now, New session forgets everything.
   const windowOf = p => /\[1m\]|1m$/i.test(p.model || '') ? 1_000_000 : 200_000;
+  function modelChip(p) {
+    const key = 'mdl-' + p.id, open = menu === key;
+    const pop = open ? `<div class="popover ppop" role="menu" aria-label="Chat model"><b class="sm">Model for this chat</b><span class="sm muted">Applies from your next message. Sprints use the models in Settings.</span>${MODELS.map(([id, name, d]) => `<button type="button" class="popt ${p.model === id ? 'on' : ''}" role="menuitemradio" aria-checked="${p.model === id}" data-act="chat-model" data-p="${p.id}" data-model="${id}"><span class="grow"><b>${name}</b><span class="sm muted">${d}</span></span></button>`).join('')}</div>` : '';
+    return `<span class="popwrap">${btn(`${esc(modelName(p.model))} ▾`, 'model-menu', `data-key="${key}" aria-haspopup="menu" aria-expanded="${open}" aria-label="Chat model: ${esc(modelName(p.model))}"`, 'cbtn')}${pop}</span>`;
+  }
   function contextRing(p) {
     const W = windowOf(p), used = p.talk.contextTokens || 0, f = Math.min(1, used / W), C = 2 * Math.PI * 8, k = f > .85 ? 'bad' : f > .6 ? 'flag' : 'ok', busy = !!liveOf(p.id + ':talk'), key = 'ctx-' + p.id, open = menu === key;
     const kt = n => n >= 1000 ? Math.round(n / 1000) + 'k' : String(n);
@@ -413,6 +421,7 @@
     const w = waiting().length;
     $('#top').innerHTML = `<div class="logo"><span class="mk">{}</span>JustCode</div><span class="grow"></span>
       ${isPhone ? '' : `<button type="button" class="btn ${phoneOn ? 'on' : ''}" data-act="phone" aria-label="Phone access ${phoneOn ? 'on' : 'off'}" title="Phone access">📱<span class="wlabel">${phoneOn ? ' Phone on' : ''}</span></button>`}
+      ${isPhone ? '' : '<button type="button" class="btn" data-act="settings-global" aria-label="Settings" title="Settings">⚙</button>'}
       <button type="button" class="btn" data-act="go" data-v="waiting">📥 <span class="wlabel">Waiting on you</span>${w ? ` <span class="cnt">${w}</span>` : ''}</button>
       <span class="dot ${online ? 'run' : 'bad'}" title="${online ? 'Connected to JustCode' : 'Reconnecting…'}"></span>`;
     const sel = route.v === 'main' ? 'main' : ['board', 'run', 'changes'].includes(route.v) ? route.p : '';
@@ -520,6 +529,14 @@
       if (act === 'stop') { await (d.key === 'main' ? command('main.stop') : command('talk.stop', {}, d.key.split(':')[0])); return; }
       if (act === 'allow') { await command('work.answer', { key: d.key, id: d.id, choice: d.choice }); return; }
       if (act === 'allow-always') { const pid = d.key.split(':')[0]; await command('project.permission', { mode: 'auto' }, pid); await command('work.answer', { key: d.key, id: d.id, choice: 'allow' }); toast('This chat now runs commands without asking. Change it with the shield icon.'); return; }
+      if (act === 'model-menu') { menu = menu === d.key ? '' : d.key; render(); document.querySelector('.ppop .popt.on')?.focus(); return; }
+      if (act === 'chat-model') { menu = ''; await command('project.model', { model: d.model }, d.p); toast(`Chat model: ${modelName(d.model)}. Applies from your next message.`); return; }
+      if (act === 'settings-global') {
+        const m = state.models, sel = (name, label, hint) => `<label for="f-${name}">${label}</label><select class="inp" id="f-${name}" name="${name}">${MODELS.map(([id, n]) => `<option value="${id}" ${m[name] === id ? 'selected' : ''}>${n}</option>`).join('')}${MODELS.some(x => x[0] === m[name]) ? '' : `<option value="${esc(m[name])}" selected>${esc(m[name])}</option>`}</select><span class="sm muted">${hint}</span>`;
+        dialog('Settings', `<h3>Sprint models</h3><p class="sm muted">Each step is its own Claude session, so each can use its own model without losing cache. The chat model is picked in each chat.</p>${sel('plan', 'Plan the tasks', 'Short and read-only, but it shapes every task. Opus recommended.')}${sel('build', 'Build each task', 'Uses the most tokens. Sonnet recommended.')}${sel('review', 'Review each task', 'Reads the change against “done when”. Sonnet recommended.')}`,
+          f => command('settings.models', { plan: f.get('plan'), build: f.get('build'), review: f.get('review') }));
+        return;
+      }
       if (act === 'ctx-menu') { menu = menu === d.key ? '' : d.key; render(); return; }
       if (act === 'prompts-menu') { menu = menu === d.key ? '' : d.key; render(); document.querySelector('.ppop .popt')?.focus(); return; }
       if (act === 'perm-menu') { menu = menu === d.p ? '' : d.p; render(); document.querySelector('.popt.on')?.focus(); return; }
@@ -545,7 +562,7 @@
       if (act === 'phone-on' || act === 'phone-off' || act === 'phone-link') { await phonePanel(act.slice(6)); return; }
       if (act === 'settings') {
         const p = P(d.p);
-        dialog(`${p.name} settings`, field('name', 'Name', p.name) + field('model', 'Claude model', p.model, 'sonnet') + `<label for="f-effort">Effort</label><select class="inp" id="f-effort" name="effort">${['', 'low', 'medium', 'high', 'xhigh', 'max'].map(x => `<option value="${x}" ${p.effort === x ? 'selected' : ''}>${x || 'model default'}</option>`).join('')}</select>` + field('checks', 'Tests to run after each change (auto, or one command per line)', p.checks),
+        dialog(`${p.name} settings`, field('name', 'Name', p.name) + field('model', 'Chat model', p.model, 'sonnet') + `<label for="f-effort">Effort</label><select class="inp" id="f-effort" name="effort">${['', 'low', 'medium', 'high', 'xhigh', 'max'].map(x => `<option value="${x}" ${p.effort === x ? 'selected' : ''}>${x || 'model default'}</option>`).join('')}</select>` + field('checks', 'Tests to run after each change (auto, or one command per line)', p.checks),
           f => command('project.settings', { name: f.get('name'), model: f.get('model'), effort: f.get('effort'), checks: f.get('checks'), links: p.links }, p.id), 'Save',
           btn('Remove project', 'remove-project', `data-p="${p.id}"`, 'g'));
         return;

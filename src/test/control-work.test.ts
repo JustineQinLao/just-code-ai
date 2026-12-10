@@ -389,3 +389,17 @@ test('a big quick chat keeps its session like Claude Code (which compacts by its
     assert.ok(p.talk.messages.some(m => m.role === 'assistant'), 'a reply is shown');
   } finally { await s.close(); f.clean(); }
 });
+
+test('the chat model can be changed from the chat; the next message uses it in the same session', async () => {
+  const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps);
+  try {
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId, p = s.store.project(id);
+    p.talk.sessionId = 'same';
+    await cmd(s, 'project.model', id, { model: 'opus' });
+    await assert.rejects(cmd(s, 'project.model', id, { model: 'bad model' }), /model/i);
+    await cmd(s, 'talk.send', id, { text: 'hello' });
+    await waitFor(() => p.talk.messages.some(m => m.role !== 'user'));
+    const o = opts.filter(x => x.label === p.name).pop()!;
+    assert.deepEqual([o.model, o.sessionId, o.resume], ['opus', 'same', true]);
+  } finally { await s.close(); f.clean(); }
+});
