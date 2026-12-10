@@ -6,7 +6,7 @@ import * as dns from 'dns';
 import * as os from 'os';
 import { spawn, execFile, ChildProcess } from 'child_process';
 import { runPlans } from './control-run';
-import { Session, SessionOptions, TurnEnd, Answer } from './session';
+import { Session, SessionOptions, TurnEnd, Answer, PromptImage } from './session';
 import { claudeBin, claudeEnv, sessionExists, setupChangedSince } from './claude';
 import { ControlStore, ControlProject, Talk, Job, uid, sprintFromText, archiveChat } from './control-store';
 import { controlGuard, AgentSession, RuntimeDeps } from './control-runtime';
@@ -142,7 +142,7 @@ export class ControlWork {
   stop(key: string) { this.live.get(key)?.kill(); }
 
   // One Claude turn; the session is resumed next time while its context stays small.
-  private turn(key: string, o: { cwd: string; talk: Talk; prompt: string; model: string; effort: string; label: string; readOnly: boolean; anyCommand?: boolean; guard: SessionOptions['guard']; addDirs?: string[]; append: string; personal?: boolean; plugins?: string[]; onCommands?: (list: { name: string; description: string; argumentHint?: string }[]) => void }): Promise<TurnEnd> {
+  private turn(key: string, o: { cwd: string; talk: Talk; prompt: string; model: string; effort: string; label: string; readOnly: boolean; anyCommand?: boolean; guard: SessionOptions['guard']; addDirs?: string[]; append: string; images?: PromptImage[]; personal?: boolean; plugins?: string[]; onCommands?: (list: { name: string; description: string; argumentHint?: string }[]) => void }): Promise<TurnEnd> {
     if (this.closed) throw new Error('JustCode is stopping.');
     if (this.live.has(key)) throw new Error('Claude is still answering here. Wait or press Stop.');
     const bin = this.deps.bin?.() ?? claudeBin('');
@@ -176,7 +176,7 @@ export class ControlWork {
         void list.then(() => session.close());
       });
       session.on('exit', (e?: string) => finish(result ? (result.ok ? undefined : new Error(result.error ?? 'Claude did not finish.')) : new Error(e || 'Stopped.')));
-      session.start(`${recent ? `Earlier in this chat:\n${recent}\n\n` : ''}${o.prompt}`).catch(e => { session.kill(); finish(e); });
+      session.start(`${recent ? `Earlier in this chat:\n${recent}\n\n` : ''}${o.prompt}`, o.images).catch(e => { session.kill(); finish(e); });
     });
   }
 
@@ -198,7 +198,7 @@ export class ControlWork {
     return { wt, branch, tip };
   }
 
-  async send(p: ControlProject, text: string, big: boolean) {
+  async send(p: ControlProject, text: string, big: boolean, images: PromptImage[] = []) {
     const key = `${p.id}:talk`;
     if (this.live.has(key)) throw new Error('Claude is still answering here. Wait or press Stop.');
     // /clear is JustCode's own: a new, blank chat, like /clear in Claude Code. The old one goes to the history.
@@ -206,21 +206,21 @@ export class ControlWork {
       archiveChat(p.talk, uid()); p.talk.sessionId = undefined; p.talk.contextTokens = 0;
       this.store.save(); return;
     }
-    p.talk.messages.push({ id: uid(), role: 'user', text, at: Date.now() }); this.store.save();
-    void this.run(p, text, big, key).catch(e => { p.talk.messages.push({ id: uid(), role: 'error', text: String(e.message), at: Date.now() }); this.store.event(p, `Chat: ${e.message}`); });
+    p.talk.messages.push({ id: uid(), role: 'user', text, at: Date.now(), ...(images.length ? { images: images.length } : {}) }); this.store.save();
+    void this.run(p, text, big, key, images).catch(e => { p.talk.messages.push({ id: uid(), role: 'error', text: String(e.message), at: Date.now() }); this.store.event(p, `Chat: ${e.message}`); });
   }
   // Small requests and questions: Claude works in the project folder itself, like Claude Code in a terminal. JustCode
   // records the folder before and after (a Git tree written through a private index, so the user's staging area is
   // untouched) to show the change and undo exactly those files. Big jobs, after a plan and Start, get their own
   // worktree and branch and wait for Approve.
-  private async run(p: ControlProject, text: string, big: boolean, key: string) {
+  private async run(p: ControlProject, text: string, big: boolean, key: string, images: PromptImage[] = []) {
     const mode = p.permission ?? 'ask', readOnly = mode === 'read';
     const append = readOnly ? `${SMALL_BIG}\nThis chat is read-only: answer and plan, never edit.` : SMALL_BIG;
     const msg = { id: uid(), role: 'assistant' as const, text: '', at: Date.now(), jobId: undefined as string | undefined, sprintId: undefined as string | undefined };
     if (!big) {
       await g.exclude(p.root, false);
       const branch = await g.currentBranch(p.root), before = await snapTree(p.root);
-      const r = await this.turn(key, { cwd: p.root, talk: p.talk, model: p.model, effort: p.effort, label: p.name, readOnly, anyCommand: mode === 'auto', guard: chatGuard(p.root, p.root, readOnly), append, prompt: text, personal: true, plugins: [ensureCenterPlugin(p.root)], onCommands: list => { p.commands = { at: Date.now(), list }; } });
+      const r = await this.turn(key, { cwd: p.root, talk: p.talk, model: p.model, effort: p.effort, label: p.name, readOnly, anyCommand: mode === 'auto', guard: chatGuard(p.root, p.root, readOnly), append, prompt: text, images, personal: true, plugins: [ensureCenterPlugin(p.root)], onCommands: list => { p.commands = { at: Date.now(), list }; } });
       msg.text = r.text || (/^\/compact\b/.test(text.trim()) ? 'Compacted. Claude keeps a short summary of this chat and has room again.' : 'Done.');
       const sp = sprintFromText(msg.text);
       if (sp) {

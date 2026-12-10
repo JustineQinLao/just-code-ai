@@ -86,13 +86,16 @@ export function toolOptions(o: Pick<SessionOptions, 'mcpServers' | 'allowed' | '
 const MAX_STEPS = 400;
 
 // A queue of user messages the SDK reads from: what keeps the session open between turns.
+export interface PromptImage { mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'; data: string }
 class Inbox implements AsyncIterable<Sdk.SDKUserMessage> {
   private items: Sdk.SDKUserMessage[] = [];
   private wake?: () => void;
   private closed = false;
-  push(text: string) {
+  push(text: string, images: PromptImage[] = []) {
     if (this.closed) return false;
-    this.items.push({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null } as Sdk.SDKUserMessage);
+    // Pasted images go to Claude as image blocks before the text, like the Claude Code prompt box.
+    const content = images.length ? [...images.map(i => ({ type: 'image', source: { type: 'base64', media_type: i.mediaType, data: i.data } })), { type: 'text', text }] : text;
+    this.items.push({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null } as Sdk.SDKUserMessage);
     this.wake?.();
     return true;
   }
@@ -159,8 +162,8 @@ export class Session {
     return (await q.supportedCommands()).map((c: any) => ({ name: c.name, description: c.description ?? '', argumentHint: c.argumentHint || undefined }));
   }
 
-  async start(prompt?: string) {
-    if (prompt) { if (this.o.showFirst) this.step({ kind: 'user', text: prompt }); this.inbox.push(prompt); }
+  async start(prompt?: string, images: PromptImage[] = []) {
+    if (prompt) { if (this.o.showFirst) this.step({ kind: 'user', text: prompt }); this.inbox.push(prompt, images); }
     const { query } = await sdk();
     const o = this.o;
     const options: Sdk.Options = {

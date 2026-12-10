@@ -146,7 +146,7 @@
     return talk.messages.map(m => {
       const asks = m === last && m.role === 'assistant' ? block(m.text, 'ask') : null, plan = m === last && m.role === 'assistant' && !asks ? block(m.text, 'plan') : null;
       const job = p && m.jobId ? p.jobs.find(j => j.id === m.jobId) : null, sp = p && m.sprintId ? (p.sprints || []).find(x => x.id === m.sprintId) : null;
-      return `<div class="bub ${m.role}">${format(m.text) || (asks ? 'A few quick questions first:' : plan ? 'Here is my plan:' : '')}${asks ? askCard(m, asks, scope) : ''}${plan ? `<ol class="steps">${plan.map(s => `<li>${esc(typeof s === 'string' ? s : s.title || JSON.stringify(s))}</li>`).join('')}</ol><div class="line">${p ? btn('Make it a sprint', 'to-sprint', `data-p="${p.id}"`, 'p') : ''}${btn(p ? 'Do it now as one job' : 'Start', 'start', `data-scope="${scope}"`, p ? 'g' : 'p')}<span class="meta">${p ? 'A sprint builds, tests and reviews each step, then you merge.' : ''}</span></div>` : ''}${job ? jobLine(p, job) : ''}${sp ? `<div class="spadd"><div class="col grow"><b>${esc(sp.name)}</b><span class="sm muted">Added to the sprint board · ${sp.tasks.length} task${sp.tasks.length === 1 ? '' : 's'} · ${esc(sprintStatus(sp)[1])}</span></div>${btn('Open sprint', 'go', `data-v="board" data-p="${p.id}" data-job="${sp.id}"`, 'p sm')}</div>` : m.sprintId ? '<div class="meta">Sprint removed from the board.</div>' : ''}</div>`;
+      return `<div class="bub ${m.role}">${m.images ? `<span class="imgtag">${svg('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>')} ${m.images} image${m.images === 1 ? '' : 's'}</span>` : ''}${format(m.text) || (asks ? 'A few quick questions first:' : plan ? 'Here is my plan:' : '')}${asks ? askCard(m, asks, scope) : ''}${plan ? `<ol class="steps">${plan.map(s => `<li>${esc(typeof s === 'string' ? s : s.title || JSON.stringify(s))}</li>`).join('')}</ol><div class="line">${p ? btn('Make it a sprint', 'to-sprint', `data-p="${p.id}"`, 'p') : ''}${btn(p ? 'Do it now as one job' : 'Start', 'start', `data-scope="${scope}"`, p ? 'g' : 'p')}<span class="meta">${p ? 'A sprint builds, tests and reviews each step, then you merge.' : ''}</span></div>` : ''}${job ? jobLine(p, job) : ''}${sp ? `<div class="spadd"><div class="col grow"><b>${esc(sp.name)}</b><span class="sm muted">Added to the sprint board · ${sp.tasks.length} task${sp.tasks.length === 1 ? '' : 's'} · ${esc(sprintStatus(sp)[1])}</span></div>${btn('Open sprint', 'go', `data-v="board" data-p="${p.id}" data-job="${sp.id}"`, 'p sm')}</div>` : m.sprintId ? '<div class="meta">Sprint removed from the board.</div>' : ''}</div>`;
     }).join('');
   }
   function liveBubble(key) {
@@ -160,8 +160,8 @@
     const key = 'pr-' + scope, open = menu === key;
     const pop = open ? `<div class="popover ppop" role="menu" aria-label="Saved prompts"><b class="sm">Saved prompts</b>${list.map(x => `<button type="button" class="popt" role="menuitem" data-act="say" data-scope="${scope}" data-text="${esc(x.text)}" ${busy ? 'disabled' : ''}>★<span class="grow">${esc(x.text)}</span></button>`).join('') || '<span class="sm muted">None yet.</span>'}<button type="button" class="popt" role="menuitem" data-act="go" data-v="prompts">＋<span class="grow">Save or edit prompts</span></button></div>` : '';
     return `<div class="composer"><form class="cbox" data-form="send" data-scope="${scope}">${p ? slashMenu(p) : ''}
-      <textarea class="box" id="box-${scope}" rows="1" aria-label="Message" ${p ? 'aria-autocomplete="list" aria-controls="slash"' : ''} placeholder="${p ? `Ask Claude in ${esc(p.name)}…` : 'Ask about any project…'}">${esc(drafts['box-' + scope] || '')}</textarea>
-      <div class="ctools">${p ? modelChip(p) : ''}<span class="popwrap">${btn(`★ Prompts${list.length ? ` <span class="cnt0">${list.length}</span>` : ''}`, 'prompts-menu', `data-key="${key}" aria-haspopup="menu" aria-expanded="${open}"`, 'cbtn')}${pop}</span>${p ? contextRing(p) : ''}
+      <textarea class="box" id="box-${scope}" rows="1" aria-label="Message" ${p ? 'aria-autocomplete="list" aria-controls="slash"' : ''} placeholder="${p ? `Ask Claude in ${esc(p.name)}…` : 'Ask about any project…'}">${esc(drafts['box-' + scope] || '')}</textarea>${p && shots[scope]?.length ? `<div class="shots">${shots[scope].map((i, n) => `<span class="shot">${i.url ? `<img src="${i.url}" alt="Pasted image ${n + 1}">` : '<span class="spin"></span>'}<button type="button" data-act="shot-del" data-scope="${scope}" data-n="${n}" aria-label="Remove image ${n + 1}">✕</button></span>`).join('')}</div>` : ''}
+      <div class="ctools">${p ? modelChip(p) : ''}${p ? `<label class="btn cbtn icon" title="Attach images" aria-label="Attach images">${svg('<path d="M21 12.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l9.2-9.2a3.3 3.3 0 0 1 4.7 4.7l-9.2 9.2a1.7 1.7 0 0 1-2.4-2.4l8.5-8.5"/>')}<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden data-shots="${scope}"></label>` : ''}<span class="popwrap">${btn(`★ Prompts${list.length ? ` <span class="cnt0">${list.length}</span>` : ''}`, 'prompts-menu', `data-key="${key}" aria-haspopup="menu" aria-expanded="${open}"`, 'cbtn')}${pop}</span>${p ? contextRing(p) : ''}
         <span class="grow"></span><span class="chint">${p ? '<kbd>/</kbd> commands · <kbd>@</kbd> files · ' : ''}<kbd>↵</kbd> send</span>
         <button class="sendbtn" aria-label="Send" title="Send" ${busy ? 'disabled' : ''}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div></form></div>`;
   }
@@ -456,7 +456,25 @@
   }
 
   /* ---------- actions ---------- */
-  const say = (scope, text, big = false) => scope === 'main' ? command('main.send', { text }) : command('talk.send', { text, big }, scope);
+  // Images waiting to be sent with the next message, per chat (pasted, dropped or picked), like the Claude Code prompt box.
+  const shots = {};
+  const IMG = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+  function addShots(scope, files) {
+    const list = [...files].filter(f => IMG.includes(f.type)); if (!list.length) return false;
+    const have = shots[scope] || (shots[scope] = []);
+    for (const f of list) {
+      if (have.length >= 5) { toast('At most 5 images per message.'); break; }
+      if (f.size > 5_000_000) { toast(`${f.name || 'Image'} is over 5 MB.`); continue; }
+      const r = new FileReader(); const item = { mediaType: f.type, url: '', data: '' }; have.push(item);
+      r.onload = () => { item.url = String(r.result); item.data = item.url.split(',')[1]; render(); }; r.readAsDataURL(f);
+    }
+    return true;
+  }
+  const say = (scope, text, big = false) => {
+    if (scope === 'main') return command('main.send', { text });
+    const images = (shots[scope] || []).filter(i => i.data).map(({ mediaType, data }) => ({ mediaType, data }));
+    return command('talk.send', { text, big, ...(images.length ? { images } : {}) }, scope).then(r => { delete shots[scope]; return r; });
+  };
   async function send(scope, text, big) { await say(scope, text, big); drafts['box-' + scope] = ''; if (scope !== 'main' && (route.v !== 'board' || route.p !== scope || !drawerOpen)) go('chat', scope); }
   function dialog(title, fields, submit, label = 'Save', extra = '') {
     const d = $('#dialog'); d.innerHTML = `<form><h2>${esc(title)}</h2>${fields}<p class="sm" id="form-error" hidden></p><div class="row between">${extra}<span class="grow"></span><button type="button" class="btn g" data-act="close-dialog">Cancel</button><button class="btn p">${esc(label)}</button></div></form>`;
@@ -554,6 +572,7 @@
           f => command('settings.models', { plan: f.get('plan'), build: f.get('build'), review: f.get('review') }));
         return;
       }
+      if (act === 'shot-del') { shots[d.scope]?.splice(+d.n, 1); render(); return; }
       if (act === 'chat-open') { menu = ''; await command('talk.open', { chatId: d.chat }, d.p); return; }
       if (act === 'ctx-menu') { menu = menu === d.key ? '' : d.key; render(); return; }
       if (act === 'prompts-menu') { menu = menu === d.key ? '' : d.key; render(); document.querySelector('.ppop .popt')?.focus(); return; }
@@ -608,7 +627,7 @@
     try {
       if (f.dataset.form === 'add-path') { const v = $('#add-path').value.trim(); if (!v) { $('#add-path').focus(); return; } try { await addRoot(v); } catch (err) { const x = $('#form-error'); x.hidden = false; x.textContent = err.message; } return; }
       if (f.dataset.form === 'sprint-chat') { const box = f.querySelector('textarea'), text = box.value.trim(), p = P(f.dataset.p), s = p.sprints.find(x => x.id === f.dataset.s); if (!text) return; await sprintCmd('sprint.chat', p, s, { text }); box.value = ''; drafts[box.id] = ''; return; }
-      if (f.dataset.form === 'send') { const box = f.querySelector('textarea'), text = box.value.trim(); if (!text) return; await send(f.dataset.scope, text); box.value = ''; return; }
+      if (f.dataset.form === 'send') { const box = f.querySelector('textarea'), has = (shots[f.dataset.scope] || []).some(i => i.data), text = box.value.trim() || (has ? 'Look at the attached image.' : ''); if (!text) return; await send(f.dataset.scope, text); box.value = ''; return; }
       if (f.dataset.form === 'prompt') { await command('prompt.save', { id: drafts.editPrompt || undefined, text: $('#prompt-text').value, projectId: $('#prompt-scope').value || undefined }); Object.assign(drafts, { editPrompt: '', 'prompt-text': '', 'prompt-scope': '' }); toast('Saved. It shows above the chat box.'); render(); }
     } catch (err) { toast(err.message); }
   });
@@ -621,7 +640,16 @@
       if (JSON.stringify(next && [next.scope, next.kind, next.q, next.at]) !== JSON.stringify(slash && [slash.scope, slash.kind, slash.q, slash.at])) { slash = next; drafts[e.target.id] = v; render(); }
     }
     if (e.target.id) drafts[e.target.id] = e.target.value; if (e.target.id === 'add-q') openAdd(); if (e.target.matches('textarea.box')) { e.target.style.height = 'auto'; e.target.style.height = Math.min(200, e.target.scrollHeight) + 'px'; } });
-  document.addEventListener('change', e => { if (e.target.id) drafts[e.target.id] = e.target.value; });
+  document.addEventListener('paste', e => {
+    const f = e.target.closest?.('form[data-form="send"]'); if (!f || f.dataset.scope === 'main') return;
+    if (addShots(f.dataset.scope, e.clipboardData?.files || [])) { e.preventDefault(); render(); }
+  });
+  document.addEventListener('dragover', e => { if (e.target.closest?.('form[data-form="send"]')) e.preventDefault(); });
+  document.addEventListener('drop', e => {
+    const f = e.target.closest?.('form[data-form="send"]'); if (!f || f.dataset.scope === 'main') return;
+    e.preventDefault(); if (addShots(f.dataset.scope, e.dataTransfer?.files || [])) render();
+  });
+  document.addEventListener('change', e => { if (e.target.dataset?.shots) { addShots(e.target.dataset.shots, e.target.files || []); e.target.value = ''; render(); return; } if (e.target.id) drafts[e.target.id] = e.target.value; });
   document.addEventListener('keydown', e => {
     if (slash && e.target.matches?.('textarea.box')) {
       const n = slash.items?.length || 0;

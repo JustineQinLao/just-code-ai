@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { Session, SessionOptions, TurnEnd, Answer } from './session';
+import { Session, SessionOptions, TurnEnd, Answer, PromptImage } from './session';
 import { claudeBin, claudeEnv, sessionExists } from './claude';
 import { ControlStore, ControlProject, ControlSprint, contextFor, stableContext, progressContext, validateTasks, uid } from './control-store';
 import * as g from './git';
@@ -14,7 +14,7 @@ const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 export interface AgentSession {
   steps: Session['steps']; asks: Session['asks']; context: number; open: boolean;
   on(ev: any, fn: (...args: any[]) => void): unknown;
-  start(prompt?: string): Promise<void>; kill(): void; close(): void; answer(a: Answer): boolean;
+  start(prompt?: string, images?: PromptImage[]): Promise<void>; kill(): void; close(): void; answer(a: Answer): boolean;
   listCommands?(): Promise<{ name: string; description: string; argumentHint?: string }[]>;
 }
 export interface RuntimeDeps { makeSession?: (o: SessionOptions) => AgentSession; bin?: () => string | undefined; sessionExists?: typeof sessionExists }

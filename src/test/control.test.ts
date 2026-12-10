@@ -6,7 +6,7 @@ import * as path from 'path';
 import * as http from 'http';
 import { EventEmitter } from 'events';
 import { createHash } from 'crypto';
-import { ControlService } from '../control-service';
+import { ControlService, promptImages } from '../control-service';
 import { ControlStore, contextFor, stableContext, pruneReceipts, uid, validateTasks } from '../control-store';
 import { controlGuard, AgentSession, settleSetup } from '../control-runtime';
 import { startControlServer, openCommand } from '../control-server';
@@ -413,4 +413,12 @@ test('sprint steps use the models set once for all projects: plan, build and rev
     const plan=options.find(o=>o.readOnly&&o.cwd===p.root)!, build=options.find(o=>!o.readOnly)!, review=options.filter(o=>o.readOnly&&o.cwd===s.worktree).pop()!;
     assert.deepEqual([plan.model,build.model,review.model],['opus','haiku','sonnet']);
   } finally {await service.close();f.clean();}
+});
+
+test('pasted images: PNG/JPEG/GIF/WebP in base64, at most 5, each under 5 MB', () => {
+  assert.deepEqual(promptImages(undefined), []);
+  assert.deepEqual(promptImages([{ mediaType: 'image/png', data: 'iVBORw0KGgo=' }]), [{ mediaType: 'image/png', data: 'iVBORw0KGgo=' }]);
+  assert.throws(() => promptImages([{ mediaType: 'image/svg+xml', data: 'AA==' }]), /PNG, JPEG/);
+  assert.throws(() => promptImages([{ mediaType: 'image/png', data: 'not base64!' }]), /under 5 MB/);
+  assert.throws(() => promptImages(Array(6).fill({ mediaType: 'image/png', data: 'AA==' })), /at most 5/);
 });

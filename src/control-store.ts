@@ -33,7 +33,7 @@ export interface ControlNote {
   source?: string; revision: number; updated: number;
   history: { body: string; title: string; at: number }[];
 }
-export interface TalkMessage { id: string; role: 'user' | 'assistant' | 'error'; text: string; at: number; jobId?: string; sprintId?: string }
+export interface TalkMessage { id: string; role: 'user' | 'assistant' | 'error'; text: string; at: number; jobId?: string; sprintId?: string; images?: number }
 export interface PastChat { id: string; title: string; at: number; sessionId?: string; contextTokens?: number; messages: TalkMessage[] }
 export interface Talk { sessionId?: string; contextTokens?: number; messages: TalkMessage[]; past?: PastChat[] }
 // Keeps the current chat in the history (newest first, at most 20) so the user can go back to it.

@@ -151,3 +151,6 @@ body.with-split #rail{width:220px}
 .drawer .bub pre{font-size:12px;padding:8px 10px;overflow-x:auto;white-space:pre}
 .drawer .bub.assistant+.bub.user{margin-top:6px}
 .drawer .cbox{position:relative}.drawer .ctools .popwrap{position:static}.drawer .ctools .popover.ppop{left:8px;right:8px;width:auto}
+.shots{display:flex;gap:6px;flex-wrap:wrap;padding:4px 2px 2px}.shot{position:relative;width:56px;height:56px;border-radius:8px;overflow:hidden;border:1px solid var(--line);background:var(--surface2);display:grid;place-items:center}
+.shot img{width:100%;height:100%;object-fit:cover}.shot button{position:absolute;top:2px;right:2px;width:18px;height:18px;border-radius:50%;border:0;background:rgba(0,0,0,.6);color:#fff;font-size:10px;line-height:18px;padding:0;cursor:pointer}
+.imgtag{display:inline-flex;align-items:center;gap:4px;font-size:12px;opacity:.85;margin-bottom:4px}.imgtag svg{width:14px;height:14px}.bub .imgtag{display:flex}

@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { PromptImage } from './session';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { ControlStore, ControlProject, ControlSprint, ControlTask, ControlNote, textField, uid, validateTasks, contextFor, stableContext, planFromText, modelId, archiveChat } from './control-store';
@@ -13,6 +14,17 @@ import * as C from './checks';
 export interface ControlCommand { commandId: string; type: string; projectId?: string; sprintId?: string; revision?: number; payload?: Record<string, any> }
 const kinds = new Set(['decision', 'constraint', 'fact', 'question', 'discovery', 'next']);
 // Their results can be large and repeating them is harmless, so no receipt is kept.
+// Images pasted into the chat: at most 5, each a PNG, JPEG, GIF or WebP under 5 MB (Claude's own limit), base64 only.
+export function promptImages(x: unknown): PromptImage[] {
+  if (x === undefined) return [];
+  if (!Array.isArray(x) || x.length > 5) throw new Error('Attach at most 5 images.');
+  return x.map(i => {
+    const mediaType = i?.mediaType, data = i?.data;
+    if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mediaType)) throw new Error('Images must be PNG, JPEG, GIF or WebP.');
+    if (typeof data !== 'string' || !/^[A-Za-z0-9+/]+=*$/.test(data) || data.length * 3 / 4 > 5_000_000) throw new Error('Each image must be under 5 MB.');
+    return { mediaType, data };
+  });
+}
 const readOnlyCommands = new Set(['project.files', 'project.cleanup.preview', 'sprint.context', 'sprint.diff', 'legacy.list', 'job.diff', 'project.suggest', 'talk.commands']);
 const safeUrl = (url: unknown) => { try { return ['http:', 'https:'].includes(new URL(String(url)).protocol); } catch { return false; } };
 
@@ -136,7 +148,7 @@ export class ControlService {
     if (c.type === 'prompt.delete') { this.store.data.prompts = this.store.data.prompts.filter(x => x.id !== v.id); this.store.save(); return; }
     if (c.type === 'work.answer') { this.work.answer(textField(v.key, 'Key', 200), { id: textField(v.id, 'Question ID', 200), choice: v.choice === 'allow' ? 'allow' : 'deny', message: typeof v.message === 'string' ? v.message.slice(0, 4000) : undefined }); return; }
     const p = this.store.project(c.projectId);
-    if (c.type === 'talk.send') { if (!fs.existsSync(p.root)) throw new Error('Project folder not found.'); await this.work.send(p, textField(v.text, 'Message'), v.big === true); return { accepted: true }; }
+    if (c.type === 'talk.send') { if (!fs.existsSync(p.root)) throw new Error('Project folder not found.'); await this.work.send(p, textField(v.text, 'Message'), v.big === true, promptImages(v.images)); return { accepted: true }; }
     if (c.type === 'talk.commands') return { commands: await this.work.commands(p) };
     if (c.type === 'talk.open') {
       if (this.work.live.has(`${p.id}:talk`)) throw new Error('Claude is still answering here. Wait or press Stop.');
