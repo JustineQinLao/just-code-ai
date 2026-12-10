@@ -158,7 +158,7 @@ export class ControlWork {
       tools: o.readOnly ? ['Read', 'Glob', 'Grep', ...(o.personal ? ['Skill', 'TodoWrite', 'WebSearch', 'WebFetch'] : [])] : o.personal ? undefined : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'], subagents: o.personal && !o.readOnly,
       allowed: o.readOnly ? ['Read', 'Glob', 'Grep'] : o.anyCommand ? ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)'],
       // CLAUDE_CODE_ARTIFACT turns on Claude Code's artifact tools (claude-artifacts), signed in as the user, like the Claude Code panel.
-      rules: () => [], env: o.personal ? { ...claudeEnv(), CLAUDE_CODE_ARTIFACT: '1' } : claudeEnv(), idleMs: 60_000, label: o.label, readOnly: o.readOnly, guard: o.guard, addDirs: o.addDirs, append: o.append, plugins: o.plugins, chrome: o.personal,
+      rules: () => [], env: o.personal ? { ...claudeEnv(), CLAUDE_CODE_ARTIFACT: '1' } : claudeEnv(), idleMs: 60_000, label: o.label, readOnly: o.readOnly, guard: o.guard, addDirs: o.addDirs, append: o.append, plugins: o.plugins, chrome: o.personal, approveAll: o.anyCommand && !o.readOnly,
     });
     this.live.set(key, session); this.emit();
     // A fresh session gets the last few messages so a rotated chat keeps its thread; a resumed one already has it.

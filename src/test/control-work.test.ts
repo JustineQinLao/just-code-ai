@@ -194,7 +194,7 @@ test('permission per chat: read only never edits, allow everything lets any comm
     let o = await turn(2);
     assert.equal(o.readOnly, false); assert.ok(!o.allowed.includes('Bash'));
     await cmd(s, 'project.permission', id, { mode: 'auto' });
-    o = await turn(4); assert.ok(o.allowed.includes('Bash'));
+    o = await turn(4); assert.ok(o.allowed.includes('Bash')); assert.equal(o.approveAll, true, 'allow everything approves every tool, MCP included');
     assert.match(o.guard!('Bash', { command: 'git push' }) ?? '', /JustCode owns Git/, 'git stays blocked');
     await cmd(s, 'project.permission', id, { mode: 'read' });
     const jobs = p.jobs.length;

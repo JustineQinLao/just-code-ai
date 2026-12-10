@@ -66,6 +66,7 @@ export interface SessionOptions {
   env: Record<string, string>;
   idleMs: number;
   personal?: boolean;         // also load the user's own Claude setup (plugins, skills, MCP, memory)
+  approveAll?: boolean;       // "Allow everything": every tool call is approved without asking (the guard still applies); questions still reach the user
   chrome?: boolean;           // Claude in Chrome (`claude --chrome`): the session can drive your Chrome through the extension
   plugins?: string[];         // plugin folders to load even in a lean session (e.g. superpowers)
   label: string;              // name of the root node in the agent map
@@ -358,6 +359,7 @@ export class Session {
     if (rule) { this.o.audit?.('permission.allow', `${tool} ${toolArg(input)} (rule ${rule})`, 'justcode'); return { behavior: 'allow', updatedInput: input }; }
     // The task's mode as the user set it. Claude Code may still ask in some cases (a protected path, a mode switch it
     // refused); the user's choice wins.
+    if (tool !== 'AskUserQuestion' && tool !== 'ExitPlanMode' && this.o.approveAll) return { behavior: 'allow', updatedInput: input };
     if (tool !== 'AskUserQuestion' && autoApproves(this.mode, tool)) return { behavior: 'allow', updatedInput: input };
     const id = opt.toolUseID ?? randomUUID();
     const isQuestion = tool === 'AskUserQuestion';
