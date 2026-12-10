@@ -1,4 +1,5 @@
 import * as http from 'http';
+import * as net from 'net';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -74,7 +75,10 @@ export async function startControlServer(service: ControlService, port: number, 
     const door: Door = { name: 'phone', sessions: new Map(), links: new Map(), clients: new Set(), hosts: () => phone ? [`${phone.ip}:${phone.port}`] : [], cookie: 'jc_phone' };
     const server = http.createServer(handler(door));
     const listen = (p: number) => new Promise<number>((resolve, reject) => { server.once('error', reject); server.listen(p, ip, () => { server.off('error', reject); resolve((server.address() as import('net').AddressInfo).port); }); });
-    const lanPort = await listen(actualPort + 1).catch(() => listen(0));
+    // The next port is easy to remember, but only when nothing else listens on it on any address: a bind to one IP
+    // would quietly take that IP's traffic from a program listening on all of them.
+    const free = (p: number) => new Promise<boolean>(ok => { const t = net.createServer(); t.once('error', () => ok(false)); t.listen(p, '0.0.0.0', () => t.close(() => ok(true))); });
+    const lanPort = await free(actualPort + 1) ? await listen(actualPort + 1).catch(() => listen(0)) : await listen(0);
     const until = Date.now() + (phoneOpts.hours ?? 8) * 3_600_000;
     phone = { door, server, port: lanPort, ip, until, timer: setTimeout(() => void phoneOff(), until - Date.now()) };
   }

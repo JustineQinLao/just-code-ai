@@ -72,3 +72,14 @@ test('add project suggestions find Git folders, skip registered ones and depende
     assert.deepEqual([...names].sort(), ['alpha', 'beta', 'gamma']);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+test('phone access never takes over a port another program listens on', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-phone-busy-')), service = new ControlService(dir), bearer = 'c'.repeat(64);
+  const server = await startControlServer(service, 0, path.join(__dirname, '..', '..', 'media'), bearer, undefined, { ips: () => ['127.0.0.1'] });
+  const other = http.createServer((_q, r) => r.end('other app'));
+  await new Promise<void>((ok, bad) => { other.once('error', bad); other.listen(server.port + 1, '0.0.0.0', () => ok()); });
+  try {
+    const on = (await call(server.port, 'POST', '/api/phone', { action: 'on' }, { authorization: `Bearer ${bearer}` })).json;
+    assert.notEqual(Number(new URL(on.url).port), server.port + 1, 'a busy port is skipped');
+  } finally { other.close(); await server.stop(); service.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
