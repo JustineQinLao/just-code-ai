@@ -174,3 +174,4 @@ body.with-split #rail{width:220px}
 .stuckp .grow{gap:6px}.sopts{display:flex;flex-direction:column;gap:6px}.sopt{display:grid;grid-template-columns:190px 1fr;gap:10px;align-items:center;padding:6px 8px;border-radius:8px;background:var(--surface)}.sopt .btn{width:100%}.sopt.rec{box-shadow:0 0 0 2px var(--primary)}
 @media (max-width:760px){.sopt{grid-template-columns:1fr}}
 .stuckp .hintl{display:block}
+.act .spin{display:inline-block;vertical-align:-2px;width:11px;height:11px}
