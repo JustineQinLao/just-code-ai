@@ -343,7 +343,9 @@ test('files that dependency setup creates or changes never become part of a spri
   const f=await fixture();
   try {
     fs.writeFileSync(path.join(f.root,'work-in-progress.txt'),'claude was here');
-    const ok=await settleSetup(f.root,async()=>{fs.writeFileSync(path.join(f.root,'package-lock.json'),'{}');fs.appendFileSync(path.join(f.root,'README.md'),'touched');return true;});
+    fs.writeFileSync(path.join(f.root,'café.txt'),'x');await g.git(f.root,['add','café.txt']);await g.git(f.root,['commit','-qm','accent']);
+    const ok=await settleSetup(f.root,async()=>{fs.writeFileSync(path.join(f.root,'package-lock.json'),'{}');fs.appendFileSync(path.join(f.root,'README.md'),'touched');fs.writeFileSync(path.join(f.root,'café.txt'),'changed');fs.writeFileSync(path.join(f.root,'naïve.lock'),'new');return true;});
+    assert.equal(fs.readFileSync(path.join(f.root,'café.txt'),'utf8'),'x','accented tracked file restored');assert.equal(fs.existsSync(path.join(f.root,'naïve.lock')),false,'accented new file removed');
     assert.equal(ok,true);
     assert.equal(fs.existsSync(path.join(f.root,'package-lock.json')),false,'new lock file removed');
     assert.equal(fs.readFileSync(path.join(f.root,'README.md'),'utf8'),'fixture\n','changed tracked file restored');
@@ -360,7 +362,22 @@ test('sprint turns run read-only shell commands without asking; other commands s
     await service.command({commandId:uid(),type:'sprint.run',projectId:p.id,sprintId:s.id,revision:s.revision,payload:{}});
     await waitFor(()=>['ready','blocked'].includes(s.state));
     const build=options.find(o=>!o.readOnly)!;
-    for (const r of ['Bash(git status:*)','Bash(cat:*)','Bash(xxd:*)','Bash(ls:*)']) assert.ok(build.allowed!.includes(r),r);
-    assert.ok(!build.allowed!.includes('Bash'),'other commands still ask');
+    for (const r of ['Bash(git status:*)','Bash(git diff:*)','Bash(ls:*)']) assert.ok(build.allowed!.includes(r),r);
+    for (const r of ['Bash','Bash(cat:*)','Bash(xxd:*)','Bash(grep:*)']) assert.ok(!build.allowed!.includes(r),`${r} still asks (Read and Grep tools cover reading, and their paths are checked)`);
+    const guard=controlGuard(f.root,f.root,false);
+    assert.ok(guard('Bash',{command:'git diff --output=../../x'}),'git output to a file is refused');
+    assert.ok(guard('Bash',{command:'git diff --no-index /etc/hosts a'}),'git diff of outside files is refused');
+  } finally {await service.close();f.clean();}
+});
+
+test('a sprint cannot be deleted while Claude is still working in it; a late plan never replaces a started sprint', async () => {
+  const f=await fixture(), service=new ControlService(path.join(f.dir,'state'),{bin:()=>'/fake/claude',makeSession:o=>new FakeSession(o,true)});
+  try {
+    const p=await project(service,f.root);
+    const { sprintId } = await send(service,'sprint.new',p.id,undefined,{goal:'Something'}) as any;
+    const s=service.store.sprint(p,sprintId);
+    await waitFor(()=>service.runtime.live.size>0);
+    await assert.rejects(send(service,'sprint.delete',p.id,s.id),/still working/);
+    assert.equal(p.sprints.length,1);
   } finally {await service.close();f.clean();}
 });

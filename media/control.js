@@ -286,7 +286,7 @@
     const done = s.tasks.filter(t => t.state === 'verified').length, n = s.tasks.length, live = sprintLive(s), planning = live.some(x => x.id.endsWith(':chat'));
     const busy = state.projects.flatMap(q => q.sprints || []).find(x => x.state === 'running' && x.id !== s.id);
     const st = { draft: n ? ['flag', 'Plan ready'] : planning ? ['pend', 'Planning…'] : ['flag', 'Needs a plan'], queued: ['pend', busy ? 'Waiting its turn' : 'Starting…'], running: ['pend', 'Running'], paused: stopped(s) ? ['bad', 'Stopped'] : ['flag', 'Paused'], blocked: ['bad', 'Stopped'], ready: ['ok', 'Ready to merge'], merged: ['ok', 'Merged'] }[s.state];
-    const banner = s.state === 'ready' ? `<div class="banner ok"><div class="grow"><b>All ${n} tasks built, tested and reviewed</b><span class="sm">Merge adds them to ⎇ ${esc(s.target)}. Your own unsaved edits stay, unless they are in the same files.</span></div></div>`
+    const banner = s.state === 'ready' ? `<div class="banner ok"><div class="grow"><b>All ${n} tasks built${s.noChecks ? '' : ', tested'} and reviewed</b><span class="sm">Merge adds them to ⎇ ${esc(s.target)}. Your own unsaved edits stay, unless they are in the same files.</span></div></div>`
       : s.state === 'merged' ? `<div class="banner ok"><div class="grow"><b>Merged into ⎇ ${esc(s.target)}</b></div></div>`
       : stopped(s) ? `<div class="banner bad"><div class="grow"><b>The sprint stopped</b><span class="sm">${esc(s.error || '')}</span></div></div>`
       : s.state === 'queued' && busy ? `<div class="banner flag"><div class="grow"><b>Waits for “${esc(busy.name)}”</b><span class="sm">One sprint runs at a time. This one starts when that one finishes or pauses.</span></div></div>`

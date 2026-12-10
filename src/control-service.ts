@@ -96,7 +96,7 @@ export class ControlService {
   private planChat(p: ControlProject, s: ControlSprint, text: string) {
     void this.runtime.chat(p, s, text).then(() => {
       const last = [...s.chat.messages].reverse().find(m => m.role === 'assistant'), tasks = last && planFromText(last.text);
-      if (!tasks || !p.sprints.includes(s) || s.tasks.some(t => t.state !== 'todo') || ['queued', 'running', 'merged'].includes(s.state)) return;
+      if (!tasks || !p.sprints.includes(s) || s.state !== 'draft' || s.worktree || s.tasks.some(t => t.state !== 'todo')) return;
       s.tasks = tasks; s.state = 'draft'; s.approvedRevision = undefined; s.revision++;
       this.store.event(p, `Claude planned ${tasks.length} task${tasks.length === 1 ? '' : 's'}`, s);
     }).catch(e => this.store.event(p, `Chat: ${e.message}`, s));
@@ -274,6 +274,8 @@ export class ControlService {
     }
     if (c.type === 'sprint.delete') {
       if (s.state === 'running' || s.state === 'queued') throw new Error('Pause the sprint before deleting it.');
+      if (this.runtime.busy(s)) throw new Error('Claude is still working in this sprint. Wait until it stops, then delete it.');
+      if (s.worktree && !path.resolve(s.worktree).startsWith(path.join(p.root, '.justcode', 'sprints') + path.sep)) throw new Error('This sprint folder is not where JustCode keeps sprints. Remove it yourself.');
       if (s.worktree) { await g.git(p.root, ['worktree', 'remove', '--force', s.worktree]).catch(() => ''); fs.rmSync(s.worktree, { recursive: true, force: true }); await g.git(p.root, ['worktree', 'prune']).catch(() => ''); }
       if (s.branch) await g.git(p.root, ['branch', '-D', s.branch]).catch(() => '');
       p.sprints = p.sprints.filter(x => x !== s); this.store.event(p, `Deleted sprint: ${s.name}`); return;

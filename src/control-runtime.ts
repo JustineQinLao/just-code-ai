@@ -46,6 +46,7 @@ export function controlGuard(root: string, cwd: string, readOnly: boolean, extra
     if (tool === 'Bash') {
       const command = String(input.command ?? '');
       if (PROCESS.test(command)) return PROCESS_REFUSAL;
+      if (/\bgit\b[^;&|]*\s--(?:output|no-index)\b/.test(command)) return 'Git may not write its output to a file or compare files outside the project.';
       if (/\bgit\s+(?:-[^\s]+\s+)*(?:commit|merge|rebase|reset|checkout|switch|push|update-ref|worktree|clean|branch)\b|\.git\b|\.justcode\b/.test(command))
         return 'JustCode owns Git checkpoints and final merge. Do not change branches, Git internals or service state.';
     }
@@ -55,7 +56,8 @@ export function controlGuard(root: string, cwd: string, readOnly: boolean, extra
 // Runs dependency setup in a sprint folder, then undoes what it did to files Git sees (a fresh lock file, a rewritten
 // manifest), so only Claude's work is ever saved. Ignored output such as node_modules stays; earlier work is untouched.
 export async function settleSetup(wt: string, setup: () => Promise<boolean>) {
-  const changed = async () => ({ mod: new Set((await g.git(wt, ['diff', '--name-only', 'HEAD'])).split('\n').filter(Boolean)), add: new Set((await g.git(wt, ['ls-files', '--others', '--exclude-standard'])).split('\n').filter(Boolean)) });
+  const names = async (args: string[]) => new Set((await g.git(wt, args)).split('\0').filter(Boolean));
+  const changed = async () => ({ mod: await names(['diff', '--name-only', '-z', 'HEAD']), add: await names(['ls-files', '-z', '--others', '--exclude-standard']) });
   const before = await changed(), ok = await setup(), after = await changed();
   for (const f of after.add) if (!before.add.has(f)) fs.rmSync(path.join(wt, f), { force: true });
   const back = [...after.mod].filter(f => !before.mod.has(f));
@@ -64,7 +66,8 @@ export async function settleSetup(wt: string, setup: () => Promise<boolean>) {
 }
 
 // Shell commands that only look at files or Git: a sprint runs them without asking. Writes and the rest still ask.
-const READ_ONLY_SHELL = ['git status', 'git diff', 'git log', 'git show', 'ls', 'cat', 'head', 'tail', 'wc', 'xxd', 'od', 'grep', 'pwd'].map(c => `Bash(${c}:*)`);
+// Reading files goes through the Read and Grep tools, whose paths are checked; these never take a file to write.
+const READ_ONLY_SHELL = ['git status', 'git diff', 'git log', 'git show', 'ls', 'pwd'].map(c => `Bash(${c}:*)`);
 
 export class ControlRuntime {
   readonly live = new Map<string, AgentSession>();
@@ -196,6 +199,8 @@ export class ControlRuntime {
       return;
     }
   }
+  // Claude or the runner is still doing something in this sprint (also right after Pause, while it stops).
+  busy(s: ControlSprint) { return this.working === s.id || [...this.live.keys()].some(k => k.startsWith(s.id + ':')); }
   private ensureRunning(s: ControlSprint) { if (s.state !== 'running' || this.closed) throw new Error('Sprint paused.'); }
   private async checkpoint(p: ControlProject, s: ControlSprint, title: string) {
     this.ensureRunning(s); this.assertOwner(p);
@@ -244,8 +249,9 @@ export class ControlRuntime {
     if (await g.currentBranch(s.worktree) !== s.branch) throw new Error('Sprint worktree branch changed outside JustCode. Inspect it before resuming.');
     this.ensureRunning(s);
     // Setup is an approved part of running this trusted project's checks.
-    if (!await settleSetup(s.worktree, () => C.setupFolder(p.root, s.worktree!, 'auto', claudeEnv(), msg => { s.phase = msg.slice(0, 250); this.emit(); }))) throw new Error('Sprint dependency setup failed. Inspect setup output before resuming.');
+    // Settings first: setup steps such as prisma generate read .env.
     linkSettings(p.root, s.worktree);
+    if (!await settleSetup(s.worktree, () => C.setupFolder(p.root, s.worktree!, 'auto', claudeEnv(), msg => { s.phase = msg.slice(0, 250); this.emit(); }))) throw new Error('Sprint dependency setup failed. Inspect setup output before resuming.');
     for (const task of s.tasks) {
       this.ensureRunning(s); if (task.state === 'verified') continue;
       task.state = 'working'; task.startHead ??= await g.git(s.worktree, ['rev-parse', 'HEAD']);
