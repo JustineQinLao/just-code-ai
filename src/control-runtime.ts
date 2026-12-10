@@ -246,7 +246,7 @@ export class ControlRuntime {
     // outside .justcode, only as prompt content when small enough.
     const full = await g.git(s.worktree!, ['diff', '--no-ext-diff', '--no-color', `${from}..${to}`]);
     if (full.length > 180000) throw new Error('Sprint diff exceeds the review context limit. Split the sprint before continuing.');
-    const result = await this.turn(p, s, `${s.id}:review`, s.worktree!, `${contextFor(p, s)}\nReview this exact change for correctness and acceptance criteria. Do not modify files. Checks already ran; inspect source as needed. End with a fenced justcode-review JSON object: {"pass":true,"issues":[]} or {"pass":false,"issues":["specific issue"]}. Missing evidence is not a pass.\n${diff}\n${full}`, true, undefined, effort);
+    const result = await this.turn(p, s, `${s.id}:review`, s.worktree!, `${contextFor(p, s)}\nReview this exact change for correctness and acceptance criteria. Do not modify files. Inspect source as needed.\n${s.noChecks ? 'This project has no test command JustCode can run in the sprint folder, and services (databases, Docker, dev servers) cannot be started here. Do not ask for test runs or other evidence that cannot be produced here: judge the change by reading the code, including any tests it adds.' : `JustCode already ran the project's checks and they passed: ${s.checks.map(x => x.cmd).join(', ')}.`}\nFail only for real problems that break the task or its acceptance criteria. Put small suggestions in "notes", not "issues".\nEnd with a fenced justcode-review JSON object: {"pass":true,"issues":[],"notes":[]} or {"pass":false,"issues":["specific blocking problem"],"notes":[]}.\n${diff}\n${full}`, true, undefined, effort);
     this.ensureRunning(s); s.review = result.text;
     const match = /```justcode-review\s*([\s\S]*?)```/.exec(result.text);
     let report: any; try { report = JSON.parse(match?.[1] ?? ''); } catch { throw new Error('Reviewer returned no valid structured verdict. Resume to retry.'); }
@@ -285,7 +285,7 @@ export class ControlRuntime {
         this.store.event(p, `${label}: try ${tr.n} started`, s);
         // The last round thinks harder: the first two did not get there.
         const r = await this.turn(p, s, `${s.id}:build`, s.worktree,
-          `${contextFor(p, s)}\nCurrent task: ${task.title}\nDone when: ${task.acceptance}\nImplement only this task. Preserve prior verified tasks. End with a concise factual handoff. Do not commit.\n${feedback}`, false, task.sessionId, round === 2 ? 'medium' : 'low');
+          `${contextFor(p, s)}\nCurrent task: ${task.title}\nDone when: ${task.acceptance}\nImplement only this task. Preserve prior verified tasks. End with a concise factual handoff. Do not commit.${C.checksFor(s.worktree!, p.checks).length ? '' : '\nThis sprint folder cannot run the project\'s tests or services (no test command, no Docker or dev servers). Do not spend time trying; write the code and any tests carefully instead.'}\n${feedback}`, false, task.sessionId, round === 2 ? 'medium' : 'low');
         task.sessionId = r.sessionId; task.handoff = r.text.slice(-6000); this.ensureRunning(s);
         tr.notes = r.text.trim().length > 1500 ? r.text.trim().slice(0, 1500) + '…' : r.text.trim(); tr.files = await changedFiles(s.worktree, task.startHead);
         step('checks'); s.phase = 'Running tests'; this.store.save();

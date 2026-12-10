@@ -332,13 +332,40 @@
       ${tr.files?.length ? `<b class="sm">Files</b><ul class="files">${tr.files.map(f => `<li class="mono sm">${esc(f.file)} <span class="muted">+${f.add} −${f.del}</span></li>`).join('')}</ul>` : ''}
       ${tr.notes ? `<b class="sm">Claude's note</b><div class="bub assistant sm">${format(tr.notes)}</div>` : ''}</details>`).join('')}</div>`;
   }
-  function stuckPanel(p, s, t, where = 'b') {
-    const d = `data-p="${p.id}" data-s="${s.id}" data-t="${t.id}"`, hid = `hint-${where}-${t.id}`;
-    return `<div class="banner bad stuckp"><div class="grow"><b>Three tries did not pass. What should happen?</b><span class="sm">The issues from the last try are below. Pick one:</span>
-      <label class="sm" for="${hid}">Hint for Claude (optional)</label><textarea class="inp" id="${hid}" rows="2" placeholder="What Claude should know or do differently">${esc(drafts[hid] || '')}</textarea>
-      <div class="row wrapf">${btn('Try 3 more times', 'stuck', `${d} data-action="retry"`, 'p sm')}${btn('Edit task, then retry', 'stuck-edit', d, 'sm')}${btn('Accept as it is', 'stuck', `${d} data-action="accept"`, 'sm')}${btn('Skip task (undo its changes)', 'stuck', `${d} data-action="skip"`, 'g sm')}</div>
-      <span class="sm muted">Or leave it: the sprint stays paused here until you choose.</span></div></div>`;
+  // Why a task got stuck, in plain words, and which choice fits best.
+  function stuckWhy(t) {
+    const last = (t.tries || [])[t.tries?.length - 1] || {}, issues = t.issues || [];
+    if (issues.some(x => /not installed|no evidence|unrun|could not run|cannot run|docker|blocked|no test/i.test(x)))
+      return { why: 'Claude could not run the app\'s tests in the sprint folder (tools like Django or Docker are not available there), and the reviewer kept asking for test results. The code itself may be fine.', pick: 'retry', tip: 'JustCode now has the reviewer judge by reading the code when tests cannot run here, so trying again usually works.' };
+    if (last.checks === 'fail') return { why: `The project's tests failed: ${(last.failed || issues).join(', ')}.`, pick: 'retry', tip: 'If you know why they fail, write it as a hint.' };
+    return { why: 'The reviewer still found problems Claude did not fix:', pick: 'retry', tip: 'A hint about where or how to fix it helps most. If the problems look wrong to you, check See changes and accept instead.' };
   }
+  function stuckPanel(p, s, t, where = 'b') {
+    const d = `data-p="${p.id}" data-s="${s.id}" data-t="${t.id}"`, hid = `hint-${where}-${t.id}`, w = stuckWhy(t), n = s.tasks.indexOf(t) + 1;
+    const opt = (act, label, desc, cls, extra = '') => `<div class="sopt ${w.pick === extra ? 'rec' : ''}">${btn(label, act, `${d} ${extra ? `data-action="${extra}"` : ''}`, cls)}<span class="sm">${desc}${w.pick === extra ? ' <b>Recommended.</b>' : ''}</span></div>`;
+    return `<div class="banner bad stuckp"><div class="grow">
+      <b>Task ${n} is waiting for you</b>
+      <span class="sm">Claude tried 3 times and it did not pass review. Nothing was merged; your project is unchanged.</span>
+      <b class="sm">Why it stopped</b><span class="sm">${esc(w.why)}</span>
+      ${t.issues?.length ? `<ul class="mdl sm">${t.issues.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      <span class="sm muted">${esc(w.tip)}</span>
+      <label class="sm hintl" for="${hid}"><b>Hint for Claude</b> <span class="muted">optional, used if you try again</span></label><textarea class="inp" id="${hid}" rows="2" placeholder="For example: tests cannot run here, review by reading the code">${esc(drafts[hid] || '')}</textarea>
+      <b class="sm">What should happen?</b>
+      <div class="sopts">
+        ${opt('stuck', 'Try 3 more times', 'Claude fixes the problems above (and follows your hint).', 'p sm', 'retry')}
+        ${opt('stuck-edit', 'Edit task, then retry', 'Change what the task asks or when it counts as done.', 'sm')}
+        ${opt('stuck', 'Accept as it is', 'Keep what Claude made and go on. Check See changes first; you review it again before merging.', 'sm', 'accept')}
+        ${opt('stuck', 'Skip this task', 'Undo this task\'s changes and go on to the next task.', 'sm', 'skip')}
+      </div>
+      <span class="sm muted">Or leave it: the sprint waits here until you choose. See changes (below) shows what Claude made so far.</span>
+    </div></div>`;
+  }
+  const howSprints = () => `<details class="card timeline"><summary><b>How sprints work</b></summary><ol class="mdl sm">
+    <li><b>Plan.</b> Claude splits the goal into tasks. You can edit them. Nothing runs until you press Run.</li>
+    <li><b>Build.</b> Each task is built in its own copy of the project (a separate branch folder), so your folder is untouched.</li>
+    <li><b>Test and review.</b> JustCode runs the project's tests if it has any, then a second Claude reviews the change. If it does not pass, Claude tries again, up to 3 times.</li>
+    <li><b>Needs you.</b> If a permission or question comes up, or 3 tries do not pass, the sprint waits here and tells you why and what to do.</li>
+    <li><b>Merge.</b> When every task is done you see all changes, then Merge adds them to your branch. Until then nothing in your project changes.</li></ol></details>`;
   // The sprint's story so far: tries, failures, your choices.
   function timeline(s) {
     const ev = (state.events || []).filter(e => e.sprintId === s.id).slice(-30).reverse();
@@ -380,7 +407,7 @@
       ${others.map(x => `<div class="banner flag"><div class="grow"><b>“${esc(x.name)}” needs your OK</b></div>${btn('Open it', 'go', `data-v="board" data-p="${p.id}" data-job="${x.id}"`, 'p')}</div>`).join('')}
       ${plan}
       ${asks ? `<div class="asks">${asks}</div>` : ''}
-      <div class="card"><div class="row between"><h3>Tasks</h3><span class="sm muted">${done} of ${n} done</span></div>${n ? `<div class="tlist">${s.tasks.map((t, i) => tcard(p, s, t, i)).join('')}</div>` : '<span class="sm muted">No tasks yet.</span>'}</div>${timeline(s)}</div>`;
+      <div class="card"><div class="row between"><h3>Tasks</h3><span class="sm muted">${done} of ${n} done</span></div>${n ? `<div class="tlist">${s.tasks.map((t, i) => tcard(p, s, t, i)).join('')}</div>` : '<span class="sm muted">No tasks yet.</span>'}</div>${timeline(s)}${howSprints()}</div>`;
   }
   // One line on where a sprint stands, for its card.
   function sprintStatus(s) {
