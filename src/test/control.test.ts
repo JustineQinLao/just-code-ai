@@ -7,7 +7,7 @@ import * as http from 'http';
 import { EventEmitter } from 'events';
 import { createHash } from 'crypto';
 import { ControlService, promptImages, answerMap } from '../control-service';
-import { ControlStore, contextFor, stableContext, pruneReceipts, uid, validateTasks } from '../control-store';
+import { ControlStore, contextFor, stableContext, pruneReceipts, uid, validateTasks, effortFor } from '../control-store';
 import { controlGuard, AgentSession, settleSetup } from '../control-runtime';
 import { startControlServer, openCommand } from '../control-server';
 import { SessionOptions, Answer } from '../session';
@@ -86,7 +86,7 @@ test('sequential tasks checkpoint on one sprint branch and target changes only a
     await waitFor(()=>['ready','blocked'].includes(s.state));assert.equal(s.state,'ready',s.error);
     assert.equal(s.tasks[0].endHead,s.tasks[1].startHead);assert.equal(await g.git(f.root,['rev-parse','HEAD']),base);
     assert.equal(fs.existsSync(path.join(f.root,'first.txt')),false);assert.ok(s.tasks.every(t=>t.state==='verified'));
-    assert.ok(options.every(o=>o.cwd===s.worktree&&o.personal&&o.chrome&&o.mode==='default'));
+    assert.ok(options.every(o=>o.cwd===s.worktree&&o.personal&&o.chrome===!o.readOnly&&o.mode==='default'));
     await assert.rejects(service.runtime.merge(p,s,'wrong',base),/verified/);
     await service.runtime.merge(p,s,s.verifiedHead!,s.verifiedTarget!);
     assert.equal(s.state,'merged');assert.equal(fs.readFileSync(path.join(f.root,'second.txt'),'utf8'),'verified fixture work\n');
@@ -434,4 +434,12 @@ test('page scripts parse (a syntax error blanks the whole control center)', () =
   const { execFileSync } = require('child_process') as typeof import('child_process');
   const dir = path.join(__dirname, '..', '..', 'media');
   for (const f of fs.readdirSync(dir).filter((x: string) => x.endsWith('.js'))) execFileSync(process.execPath, ['--check', path.join(dir, f)]);
+});
+
+test('effort is clamped to what the model offers', () => {
+  const list = [{ value: 'opus', efforts: ['low', 'medium', 'high', 'max'] }, { value: 'haiku', efforts: [] }];
+  assert.equal(effortFor(list, 'opus', 'xhigh'), 'high');
+  assert.equal(effortFor(list, 'haiku', 'low'), undefined);
+  assert.equal(effortFor(undefined, 'opus', 'low'), 'low');
+  assert.equal(effortFor(list, 'opus', ''), undefined);
 });

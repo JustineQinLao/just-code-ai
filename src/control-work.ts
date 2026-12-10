@@ -8,7 +8,7 @@ import { spawn, execFile, ChildProcess } from 'child_process';
 import { runPlans } from './control-run';
 import { Session, SessionOptions, TurnEnd, Answer, PromptImage } from './session';
 import { claudeBin, claudeEnv, sessionExists, setupChangedSince } from './claude';
-import { ControlStore, ControlProject, Talk, Job, uid, sprintFromText, archiveChat } from './control-store';
+import { ControlStore, ControlProject, Talk, Job, uid, sprintFromText, archiveChat, effortFor } from './control-store';
 import { controlGuard, AgentSession, RuntimeDeps } from './control-runtime';
 import { linkSettings } from './control-settings';
 import { ensureCenterPlugin } from './control-skill';
@@ -158,7 +158,7 @@ export class ControlWork {
     const fresh = !id; o.talk.sessionId = id ?? uid();
     const session: AgentSession = (this.deps.makeSession ?? ((x: SessionOptions) => new Session(x)))({
       // personal: the user's own Claude setup (their commands, skills, plugins, CLAUDE.md) like the Claude Code terminal.
-      bin, cwd: o.cwd, sessionId: o.talk.sessionId, resume: !fresh, mode: 'default', model: o.model, effort: o.effort || undefined, isolatedSettings: !o.personal, personal: o.personal,
+      bin, cwd: o.cwd, sessionId: o.talk.sessionId, resume: !fresh, mode: 'default', model: o.model, effort: effortFor(this.store.data.modelList, o.model, o.effort), isolatedSettings: !o.personal, personal: o.personal,
       tools: o.readOnly ? ['Read', 'Glob', 'Grep', ...(o.personal ? ['Skill', 'TodoWrite', 'WebSearch', 'WebFetch'] : [])] : o.personal ? undefined : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'], subagents: o.personal && !o.readOnly,
       allowed: o.readOnly ? ['Read', 'Glob', 'Grep'] : o.anyCommand ? ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)'],
       // CLAUDE_CODE_ARTIFACT turns on Claude Code's artifact tools (claude-artifacts), signed in as the user, like the Claude Code panel.
@@ -170,7 +170,8 @@ export class ControlWork {
     return new Promise<TurnEnd>((resolve, reject) => {
       let done = false, result: TurnEnd | undefined, exitTimer: NodeJS.Timeout | undefined;
       const finish = (err?: Error) => { if (done) return; done = true; clearTimeout(timer); clearTimeout(exitTimer); this.live.delete(key); this.emit(); err ? reject(err) : resolve(result!); };
-      const timer = setTimeout(() => { session.kill(); finish(new Error('Claude took longer than 30 minutes, so it was stopped. Nothing was lost.')); }, 30 * 60_000);
+      // 30 minutes of work; time spent waiting for the user's answer does not count.
+      let worked = 0; const timer = setInterval(() => { if (!session.asks.size) worked += 15_000; if (worked >= 30 * 60_000) { session.kill(); finish(new Error('Claude took longer than 30 minutes, so it was stopped. Nothing was lost.')); } }, 15_000);
       session.on('change', () => this.emit());
       session.on('turn', (r: TurnEnd) => {
         o.talk.sessionId = r.sessionId ?? o.talk.sessionId; o.talk.contextTokens = session.context; result = r;

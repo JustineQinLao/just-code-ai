@@ -365,7 +365,8 @@ export class Session {
     if (rule) { this.o.audit?.('permission.allow', `${tool} ${toolArg(input)} (rule ${rule})`, 'justcode'); return { behavior: 'allow', updatedInput: input }; }
     // The task's mode as the user set it. Claude Code may still ask in some cases (a protected path, a mode switch it
     // refused); the user's choice wins.
-    if (tool !== 'AskUserQuestion' && tool !== 'ExitPlanMode' && this.o.approveAll) return { behavior: 'allow', updatedInput: input };
+    // Claude Code still asks for tools an organization set to "ask" (decisionReason) even in Allow everything.
+    if (tool !== 'AskUserQuestion' && tool !== 'ExitPlanMode' && this.o.approveAll && !opt.decisionReason) return { behavior: 'allow', updatedInput: input };
     if (tool !== 'AskUserQuestion' && autoApproves(this.mode, tool)) return { behavior: 'allow', updatedInput: input };
     const id = opt.toolUseID ?? randomUUID();
     const isQuestion = tool === 'AskUserQuestion';

@@ -3,7 +3,7 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import { Session, SessionOptions, TurnEnd, Answer, PromptImage, ChatModel } from './session';
 import { claudeBin, claudeEnv, sessionExists } from './claude';
-import { ControlStore, ControlProject, ControlSprint, contextFor, stableContext, progressContext, validateTasks, uid } from './control-store';
+import { ControlStore, ControlProject, ControlSprint, contextFor, stableContext, progressContext, validateTasks, uid, effortFor } from './control-store';
 import * as g from './git';
 import * as C from './checks';
 import { loadPolicy, violations } from './policy';
@@ -109,7 +109,7 @@ export class ControlRuntime {
       bin, cwd, sessionId: id, resume: !!sessionId && this.hasSession(cwd, id), mode: 'default',
       // The user's own Claude setup (skills, plugins, MCP servers, Claude in Chrome, claude.ai artifacts), like the quick chat.
       // Built-in tools stay limited (read-only steps cannot edit); other tools ask first unless allowed.
-      model, effort, isolatedSettings: false, personal: true, chrome: true, subagents: !readOnly, tools: readOnly ? ['Read', 'Glob', 'Grep', 'AskUserQuestion', 'Skill', 'WebSearch', 'WebFetch'] : undefined,
+      model, effort: effortFor(this.store.data.modelList, model, effort), isolatedSettings: false, personal: true, chrome: !readOnly, subagents: !readOnly, tools: readOnly ? ['Read', 'Glob', 'Grep', 'AskUserQuestion', 'Skill', 'WebSearch', 'WebFetch'] : undefined,
       allowed: readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)', ...READ_ONLY_SHELL],
       rules: () => [], env: { ...claudeEnv(), CLAUDE_CODE_ARTIFACT: '1' }, idleMs: 60_000, label: `${p.name} / ${s.name}`, readOnly,
       guard: controlGuard(p.root, cwd, readOnly, 'any'),
@@ -124,7 +124,8 @@ export class ControlRuntime {
         this.live.delete(key); this.emit();
         error ? reject(error) : resolve(result!);
       };
-      const timer = setTimeout(() => { session.kill(); finish(new Error('Claude turn exceeded 30 minutes. Work is preserved.')); }, 30 * 60_000);
+      // 30 minutes of work; time spent waiting for the user's answer does not count.
+      let worked = 0; const timer = setInterval(() => { if (!session.asks.size) worked += 15_000; if (worked >= 30 * 60_000) { session.kill(); finish(new Error('Claude turn exceeded 30 minutes. Work is preserved.')); } }, 15_000);
       session.on('change', () => this.emit());
       session.on('turn', (r: TurnEnd) => {
         const sid = r.sessionId ?? id; const total = r.costUsd ?? 0; const prior = s.costSeen[sid] ?? 0;

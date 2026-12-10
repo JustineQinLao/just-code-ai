@@ -76,6 +76,14 @@ export interface ControlData {
 }
 export interface SprintModels { plan: string; build: string; review: string }
 export const DEFAULT_MODELS: SprintModels = { plan: 'opus', build: 'sonnet', review: 'sonnet' };
+// The effort to send for a model: unchanged when the model list is unknown, else only a level the model offers
+// (the nearest lower one, or none for a model without effort).
+export function effortFor(list: { value: string; efforts: string[] }[] | undefined, model: string, effort: string | undefined) {
+  const info = list?.find(m => m.value === model); if (!effort || !info) return effort || undefined;
+  if (info.efforts.includes(effort)) return effort;
+  const order = ['low', 'medium', 'high', 'xhigh', 'max'];
+  return order.slice(0, order.indexOf(effort)).reverse().find(e => info.efforts.includes(e));
+}
 export const modelId = (v: unknown, name: string) => { if (typeof v !== 'string' || !/^[a-z][\w.:-]{0,80}(?:\[1m\])?$/.test(v)) throw new Error(`${name}: unknown model. Pick one from the model menu.`); return v; };
 export const DEFAULT_PROMPTS = ['Run tests and fix', 'Review my changes', 'Explain this project simply', 'Update the README'];
 export const uid = () => randomUUID();
