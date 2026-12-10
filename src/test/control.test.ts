@@ -483,3 +483,14 @@ test('a task that fails review three times waits for you: tries and timeline are
     assert.equal(s2.tasks[0].outcome, 'skipped'); assert.equal(fs.existsSync(path.join(s2.worktree!, 'second.txt')), false);
   } finally { await service.close(); f.clean(); }
 });
+
+test('every button on the control page reaches a handler', () => {
+  const s = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'control.js'), 'utf8');
+  const used = new Set([...s.matchAll(/data-act="([a-z0-9-]+)"/g), ...s.matchAll(/btn\([^,]+,\s*'([a-z0-9-]+)'/g), ...s.matchAll(/opt\('([a-z0-9-]+)'/g)].map(m => m[1]));
+  const handled = new Set([...s.matchAll(/act === '([a-z0-9-]+)'/g)].map(m => m[1]));
+  assert.deepEqual([...used].filter(a => !handled.has(a)), [], 'buttons with no handler');
+  // Sprint and task actions are only routed to sprintAction by their prefix.
+  const start = s.indexOf('async function sprintAction('), body = s.slice(start, s.indexOf('\n  }\n', start));
+  const inSprint = [...body.matchAll(/act === '([a-z0-9-]+)'/g)].map(m => m[1]);
+  assert.deepEqual(inSprint.filter(a => !/^(sprint-|task-|to-sprint$)/.test(a)), [], 'sprint actions that are never routed there');
+});

@@ -352,10 +352,10 @@
       <label class="sm hintl" for="${hid}"><b>Hint for Claude</b> <span class="muted">optional, used if you try again</span></label><textarea class="inp" id="${hid}" rows="2" placeholder="For example: tests cannot run here, review by reading the code">${esc(drafts[hid] || '')}</textarea>
       <b class="sm">What should happen?</b>
       <div class="sopts">
-        ${opt('stuck', 'Try 3 more times', 'Claude fixes the problems above (and follows your hint).', 'p sm', 'retry')}
-        ${opt('stuck-edit', 'Edit task, then retry', 'Change what the task asks or when it counts as done.', 'sm')}
-        ${opt('stuck', 'Accept as it is', 'Keep what Claude made and go on. Check See changes first; you review it again before merging.', 'sm', 'accept')}
-        ${opt('stuck', 'Skip this task', 'Undo this task\'s changes and go on to the next task.', 'sm', 'skip')}
+        ${opt('sprint-stuck', 'Try 3 more times', 'Claude fixes the problems above (and follows your hint).', 'p sm', 'retry')}
+        ${opt('sprint-stuck-edit', 'Edit task, then retry', 'Change what the task asks or when it counts as done.', 'sm')}
+        ${opt('sprint-stuck', 'Accept as it is', 'Keep what Claude made and go on. Check See changes first; you review it again before merging.', 'sm', 'accept')}
+        ${opt('sprint-stuck', 'Skip this task', 'Undo this task\'s changes and go on to the next task.', 'sm', 'skip')}
       </div>
       <span class="sm muted">Or leave it: the sprint waits here until you choose. See changes (below) shows what Claude made so far.</span>
     </div></div>`;
@@ -582,7 +582,7 @@
   }
   const field = (name, label, value = '', ph = '') => `<label for="f-${name}">${label}</label><input class="inp" id="f-${name}" name="${name}" value="${esc(value)}" placeholder="${esc(ph)}" required>`;
 
-  async function sprintAction(act, d) {
+  async function sprintAction(act, d, b) {
     const p = P(d.p), s = p?.sprints.find(x => x.id === d.s), t = s?.tasks.find(x => x.id === d.t);
     if (act === 'to-sprint') { const r = await command('project.sprintFromChat', {}, p.id); go('sprints', p.id, r.sprintId); toast('Sprint made from the plan. Check the tasks, then press Run.'); return; }
     if (act === 'sprint-new') {
@@ -590,14 +590,14 @@
         async f => { const r = await command('sprint.new', { goal: f.get('goal') }, p.id); go('sprints', p.id, r.sprintId); }, 'Plan it');
       return;
     }
-    if (act === 'stuck') {
+    if (act === 'sprint-stuck') {
       const hb = b.closest('.stuckp')?.querySelector('textarea'), hint = (hb?.value || '').trim();
       if (d.action === 'skip' && !confirm('Skip this task? Its changes in the sprint are undone.')) return;
       await sprintCmd('sprint.stuck', p, s, { taskId: d.t, action: d.action, hint }); if (hb) drafts[hb.id] = '';
       if ($('#dialog').open) $('#dialog').close();
       toast(d.action === 'retry' ? 'Trying again: 3 more tries.' : d.action === 'accept' ? 'Accepted. The sprint goes on.' : 'Skipped. The sprint goes on.'); return;
     }
-    if (act === 'stuck-edit') {
+    if (act === 'sprint-stuck-edit') {
       dialog('Edit task, then retry', `<label for="f-title">Task</label><input class="inp" id="f-title" name="title" required value="${esc(t.title)}"><label for="f-acc">Done when</label><textarea class="inp" id="f-acc" name="acceptance" rows="3" required>${esc(t.acceptance)}</textarea><label for="f-hint">Hint for Claude (optional)</label><textarea class="inp" id="f-hint" name="hint" rows="2">${esc(b.closest('.stuckp')?.querySelector('textarea')?.value || '')}</textarea>`,
         async f => { await sprintCmd('sprint.stuck', p, s, { taskId: t.id, action: 'retry', title: f.get('title'), acceptance: f.get('acceptance'), hint: f.get('hint') }); toast('Task updated. Trying again.'); }, 'Save and retry');
       return;
@@ -702,7 +702,7 @@
       if (act === 'prompts-menu') { menu = menu === d.key ? '' : d.key; render(); document.querySelector('.ppop .popt')?.focus(); return; }
       if (act === 'perm-menu') { menu = menu === d.p ? '' : d.p; render(); document.querySelector('.popt.on')?.focus(); return; }
       if (act === 'perm') { menu = ''; await command('project.permission', { mode: d.mode }, d.p); toast(`Permissions: ${PERM[d.mode].t}`); return; }
-      if (act.startsWith('sprint-') || act.startsWith('task-') || act === 'to-sprint') { await sprintAction(act, d); return; }
+      if (act.startsWith('sprint-') || act.startsWith('task-') || act === 'to-sprint') { await sprintAction(act, d, b); return; }
       if (act === 'approve') { await command('job.approve', { jobId: d.job }, d.p); toast('Approved and added to your code.'); return; }
       if (act === 'undo') { await command('job.undo', { jobId: d.job }, d.p); toast('Undone. Your code is back as it was.'); return; }
       if (act === 'restore') { await command('job.restore', { jobId: d.job }, d.p); return; }
