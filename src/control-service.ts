@@ -13,7 +13,7 @@ import * as C from './checks';
 export interface ControlCommand { commandId: string; type: string; projectId?: string; sprintId?: string; revision?: number; payload?: Record<string, any> }
 const kinds = new Set(['decision', 'constraint', 'fact', 'question', 'discovery', 'next']);
 // Their results can be large and repeating them is harmless, so no receipt is kept.
-const readOnlyCommands = new Set(['project.cleanup.preview', 'sprint.context', 'sprint.diff', 'legacy.list', 'job.diff', 'project.suggest', 'talk.commands']);
+const readOnlyCommands = new Set(['project.files', 'project.cleanup.preview', 'sprint.context', 'sprint.diff', 'legacy.list', 'job.diff', 'project.suggest', 'talk.commands']);
 const safeUrl = (url: unknown) => { try { return ['http:', 'https:'].includes(new URL(String(url)).protocol); } catch { return false; } };
 
 const realDir = (value: unknown) => { const given = textField(value, 'Project folder', 4096); try { return fs.realpathSync(given); } catch { throw new Error(`Folder not found: ${given}`); } };
@@ -156,6 +156,11 @@ export class ControlService {
     }
     if (c.type === 'project.visit') { p.lastVisited = Math.min(Number(v.sequence) || 0, this.store.data.sequence); this.store.save(); return; }
     if (c.type === 'project.pin') { p.pinned = !p.pinned; this.store.save(); return; }
+    if (c.type === 'project.files') {
+      // For @ mentions in the chat: tracked and new files, as Git sees them (ignored ones and .justcode left out).
+      const out = await g.git(p.root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']).catch(() => '');
+      return { files: [...new Set(out.split('\0').filter(x => x && !x.startsWith('.justcode/')))].slice(0, 20000) };
+    }
     if (c.type === 'project.cleanup.preview') return cleanupPreview(p.root);
     if (c.type === 'project.cleanup') {
       if (p.sprints.some(s => s.state === 'running' || s.state === 'queued') || this.work.live.has(`${p.id}:talk`)) throw new Error('Wait until Claude is done in this project, then clean up.');

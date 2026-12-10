@@ -162,7 +162,7 @@
     return `<div class="composer"><form class="cbox" data-form="send" data-scope="${scope}">${p ? slashMenu(p) : ''}
       <textarea class="box" id="box-${scope}" rows="1" aria-label="Message" ${p ? 'aria-autocomplete="list" aria-controls="slash"' : ''} placeholder="${p ? `Ask Claude in ${esc(p.name)}…` : 'Ask about any project…'}">${esc(drafts['box-' + scope] || '')}</textarea>
       <div class="ctools">${p ? modelChip(p) : ''}<span class="popwrap">${btn(`★ Prompts${list.length ? ` <span class="cnt0">${list.length}</span>` : ''}`, 'prompts-menu', `data-key="${key}" aria-haspopup="menu" aria-expanded="${open}"`, 'cbtn')}${pop}</span>
-        <span class="grow"></span><span class="chint">${p ? '<kbd>/</kbd> commands · ' : ''}<kbd>↵</kbd> send</span>
+        <span class="grow"></span><span class="chint">${p ? '<kbd>/</kbd> commands · <kbd>@</kbd> files · ' : ''}<kbd>↵</kbd> send</span>
         <button class="sendbtn" aria-label="Send" title="Send" ${busy ? 'disabled' : ''}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div></form></div>`;
   }
   const svg = d => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -183,7 +183,15 @@
   // The / menu: Claude Code's own commands for this project (built-in, yours, skills, plugins), plus /clear.
   let slash = null; const asked = new Set(), loading = new Set();
   const OWN = [{ name: 'clear', description: 'Start a fresh conversation (the messages above stay visible)' }];
+  // @ mentions: the project's files (fetched once per page load), best matches first: file name, then path.
+  const files = {}, filesLoading = new Set();
+  function fileList(p) {
+    if (!files[p.id] && !filesLoading.has(p.id)) { filesLoading.add(p.id); command('project.files', {}, p.id).then(r => { files[p.id] = r.files; }, () => { files[p.id] = []; }).finally(() => { filesLoading.delete(p.id); render(); }); }
+    const q = slash.q.toLowerCase(), base = f => f.slice(f.lastIndexOf('/') + 1).toLowerCase();
+    return (files[p.id] || []).filter(f => f.toLowerCase().includes(q)).sort((a, b) => Number(!base(a).startsWith(q)) - Number(!base(b).startsWith(q)) || a.length - b.length).slice(0, 50).map(f => ({ name: f }));
+  }
   function slashList(p) {
+    if (slash.kind === 'file') return fileList(p);
     // Once per page load: the server answers from its cache, or refreshes it when the Claude setup changed.
     if (!asked.has(p.id)) { asked.add(p.id); loading.add(p.id); command('talk.commands', {}, p.id).then(r => { p.commands = { list: r.commands }; }, () => undefined).finally(() => { loading.delete(p.id); render(); }); }
     const seen = new Set(OWN.map(c => c.name)), all = [...OWN, ...(p.commands?.list || []).filter(c => !seen.has(c.name))];
@@ -193,6 +201,7 @@
   function slashMenu(p) {
     if (!slash || slash.scope !== p.id) return '';
     const list = slashList(p); slash.items = list; slash.idx = Math.min(slash.idx, Math.max(0, list.length - 1));
+    if (slash.kind === 'file') return `<div class="slash" id="slash" role="listbox" aria-label="Files">${list.map((c, i) => { const at = c.name.lastIndexOf('/'); return `<button type="button" role="option" aria-selected="${i === slash.idx}" class="${i === slash.idx ? 'on' : ''}" data-act="slash-pick" data-name="${esc(c.name)}"><span class="nm">@${esc(c.name.slice(at + 1))}</span><span class="ds mono">${esc(at > 0 ? c.name.slice(0, at) : '')}</span></button>`; }).join('') || `<div class="hint">${filesLoading.has(p.id) || !files[p.id] ? 'Loading files…' : 'No file matches.'}</div>`}</div>`;
     return `<div class="slash" id="slash" role="listbox" aria-label="Commands">${list.map((c, i) => `<button type="button" role="option" aria-selected="${i === slash.idx}" class="${i === slash.idx ? 'on' : ''}" data-act="slash-pick" data-name="${esc(c.name)}"><span class="nm">/${esc(c.name)}</span>${c.argumentHint ? `<span class="ds mono">${esc(c.argumentHint)}</span>` : ''}<span class="ds">${esc(c.description)}</span></button>`).join('') || `<div class="hint">${loading.has(p.id) || !p.commands ? 'Loading your commands…' : 'No command matches.'}</div>`}</div>`;
   }
   // Side by side: the running app in a panel next to the chat. Built once per link, never re-rendered with the
@@ -215,8 +224,10 @@
     bar.addEventListener('keydown', e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); size(bar.getBoundingClientRect().left + (e.key === 'ArrowLeft' ? -40 : 40)); } });
   }
   function slashPick(name) {
-    const box = document.getElementById('box-' + slash.scope); const v = `/${name} `;
-    drafts['box-' + slash.scope] = v; slash = null; render(); const b = document.getElementById(box?.id); if (b) { b.value = v; b.focus(); b.setSelectionRange(v.length, v.length); }
+    const box = document.getElementById('box-' + slash.scope), old = box?.value ?? drafts['box-' + slash.scope] ?? '';
+    // A file replaces the @word being typed and keeps the rest of the message; a command replaces the whole box.
+    const head = slash.kind === 'file' ? old.slice(0, slash.at) + '@' + name + ' ' : `/${name} `, v = slash.kind === 'file' ? head + old.slice(slash.end) : head;
+    drafts['box-' + slash.scope] = v; slash = null; render(); const b = document.getElementById(box?.id); if (b) { b.value = v; b.focus(); b.setSelectionRange(head.length, head.length); }
   }
   const backBtn = (v = 'list', p = '') => `<button type="button" class="btn g back" data-act="go" data-v="${v}" data-p="${p}" aria-label="Back">‹</button>`;
 
@@ -596,9 +607,11 @@
   });
   document.addEventListener('input', e => {
     if (e.target.matches?.('form[data-form="send"] textarea.box')) {
-      const scope = e.target.closest('form').dataset.scope, m = /^\/(\S*)$/.exec(e.target.value);
-      const next = m && scope !== 'main' ? { scope, q: m[1], idx: slash?.scope === scope && slash.q === m[1] ? slash.idx : 0 } : null;
-      if (JSON.stringify(next && [next.scope, next.q]) !== JSON.stringify(slash && [slash.scope, slash.q])) { slash = next; drafts[e.target.id] = e.target.value; render(); }
+      const scope = e.target.closest('form').dataset.scope, v = e.target.value, end = e.target.selectionEnd ?? v.length;
+      const m = /^\/(\S*)$/.exec(v), a = /(^|\s)@([^\s@]*)$/.exec(v.slice(0, end));
+      const keep = (kind, q) => slash?.scope === scope && slash.kind === kind && slash.q === q ? slash.idx : 0;
+      const next = scope === 'main' ? null : a ? { scope, kind: 'file', q: a[2], at: end - a[2].length - 1, end, idx: keep('file', a[2]) } : m ? { scope, kind: 'cmd', q: m[1], idx: keep('cmd', m[1]) } : null;
+      if (JSON.stringify(next && [next.scope, next.kind, next.q, next.at]) !== JSON.stringify(slash && [slash.scope, slash.kind, slash.q, slash.at])) { slash = next; drafts[e.target.id] = v; render(); }
     }
     if (e.target.id) drafts[e.target.id] = e.target.value; if (e.target.id === 'add-q') openAdd(); if (e.target.matches('textarea.box')) { e.target.style.height = 'auto'; e.target.style.height = Math.min(200, e.target.scrollHeight) + 'px'; } });
   document.addEventListener('change', e => { if (e.target.id) drafts[e.target.id] = e.target.value; });

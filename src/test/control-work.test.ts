@@ -428,3 +428,15 @@ test('clean up old JustCode files: preview, then delete the old board, its workt
     assert.equal(fs.readFileSync(path.join(jc, 'runner.lock'), 'utf8'), '1');
   } finally { await s.close(); f.clean(); }
 });
+
+test('@ in the chat lists the project files: tracked and new, never ignored ones or .justcode', async () => {
+  const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps);
+  try {
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId;
+    fs.mkdirSync(path.join(f.root, 'src')); fs.writeFileSync(path.join(f.root, 'src', 'app.ts'), 'x');
+    fs.writeFileSync(path.join(f.root, '.gitignore'), 'secret.log\n'); fs.writeFileSync(path.join(f.root, 'secret.log'), 'x');
+    fs.mkdirSync(path.join(f.root, '.justcode'), { recursive: true }); fs.writeFileSync(path.join(f.root, '.justcode', 'board.json'), '{}');
+    const files = ((await cmd(s, 'project.files', id)) as any).files as string[];
+    assert.deepEqual(files.sort(), ['.gitignore', 'README.md', 'src/app.ts']);
+  } finally { await s.close(); f.clean(); }
+});

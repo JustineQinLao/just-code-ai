@@ -131,7 +131,7 @@ body.with-split #rail{width:220px}
 .sendbtn{flex:none;width:34px;height:34px;border-radius:50%;border:0;background:var(--primary);color:var(--primary-ink);display:grid;place-items:center;cursor:pointer}.sendbtn:hover{filter:brightness(1.08)}.sendbtn:disabled{opacity:.35;cursor:default}
 .sendbtn:focus-visible,.btn.cbtn:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 .popover.ppop{top:auto;bottom:calc(100% + 8px);left:0;right:auto}
-.drawer .chint{display:none}@container (min-width:380px){.drawer .chint{display:inline}}.drawer{container-type:inline-size}
+.drawer .chint{display:none}.drawer{container-type:inline-size}
 @media (max-width:760px){.chint{display:none}}
 #slash .ds.mono{flex:none;white-space:nowrap}
 .btn.ring{color:var(--ok)}.btn.ring.flag{color:var(--flag)}.btn.ring.bad{color:var(--bad)}.btn.ring svg{display:block}
