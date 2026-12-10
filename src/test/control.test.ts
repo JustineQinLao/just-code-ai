@@ -6,7 +6,7 @@ import * as path from 'path';
 import * as http from 'http';
 import { EventEmitter } from 'events';
 import { createHash } from 'crypto';
-import { ControlService, promptImages } from '../control-service';
+import { ControlService, promptImages, answerMap } from '../control-service';
 import { ControlStore, contextFor, stableContext, pruneReceipts, uid, validateTasks } from '../control-store';
 import { controlGuard, AgentSession, settleSetup } from '../control-runtime';
 import { startControlServer, openCommand } from '../control-server';
@@ -421,4 +421,11 @@ test('pasted images: PNG/JPEG/GIF/WebP in base64, at most 5, each under 5 MB', (
   assert.throws(() => promptImages([{ mediaType: 'image/svg+xml', data: 'AA==' }]), /PNG, JPEG/);
   assert.throws(() => promptImages([{ mediaType: 'image/png', data: 'not base64!' }]), /under 5 MB/);
   assert.throws(() => promptImages(Array(6).fill({ mediaType: 'image/png', data: 'AA==' })), /at most 5/);
+});
+
+test('answers to Claude questions: question to answer strings only', () => {
+  assert.equal(answerMap(undefined), undefined);
+  assert.deepEqual(answerMap({ 'Charge a fee?': 'Yes, 50 pesos' }), { 'Charge a fee?': 'Yes, 50 pesos' });
+  assert.throws(() => answerMap({ q: 1 }), /Invalid answers/);
+  assert.throws(() => answerMap(['x']), /Invalid answers/);
 });

@@ -151,8 +151,20 @@
   }
   function liveBubble(key) {
     const x = liveOf(key); if (!x) return '';
-    const asks = x.asks.map(a => `<div class="qcard"><b>${a.kind === 'question' ? 'Claude asks' : `Claude wants to use ${esc(String(a.tool || 'a tool').replace(/^mcp__(?:claude_ai_)?([^_]+(?:_[^_]+)*?)__/, (_, s) => s.replace(/_/g, ' ') + ': '))}`}</b><span class="mono">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="line">${btn('Allow once', 'allow', `data-key="${x.id}" data-id="${a.id}" data-choice="allow"`, 'p')}${key !== 'main' && a.kind !== 'question' ? btn('Always allow in this chat', 'allow-always', `data-key="${x.id}" data-id="${a.id}"`) : ''}${btn('Deny', 'allow', `data-key="${x.id}" data-id="${a.id}" data-choice="deny"`, 'g')}</div></div>`).join('');
+    const asks = x.asks.map(a => a.kind === 'question' && a.questions?.length ? questionCard(x.id, a) : `<div class="qcard"><b>${a.kind === 'question' ? 'Claude asks' : `Claude wants to use ${esc(String(a.tool || 'a tool').replace(/^mcp__(?:claude_ai_)?([^_]+(?:_[^_]+)*?)__/, (_, s) => s.replace(/_/g, ' ') + ': '))}`}</b><span class="mono">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="line">${btn('Allow once', 'allow', `data-key="${x.id}" data-id="${a.id}" data-choice="allow"`, 'p')}${key !== 'main' && a.kind !== 'question' ? btn('Always allow in this chat', 'allow-always', `data-key="${x.id}" data-id="${a.id}"`) : ''}${btn('Deny', 'allow', `data-key="${x.id}" data-id="${a.id}" data-choice="deny"`, 'g')}</div></div>`).join('');
     return `<div class="bub assistant"><div class="working"><span class="spin"></span><div class="grow">Working on it…${x.steps.length ? `<div class="meta mono">${esc(x.steps.slice(-3).join('\n').slice(-400))}</div>` : ''}</div></div>${asks}<div class="line">${btn('Stop', 'stop', `data-key="${key}"`)}</div></div>`;
+  }
+  // Claude's questions (AskUserQuestion), answered like in Claude Code: pick an option (or several), or type your own.
+  const picks = {};
+  function questionCard(key, a, sp = '') {
+    const sel = picks[a.id] || (picks[a.id] = {});
+    const qs = a.questions.map((q, n) => {
+      const cur = sel[n] || (sel[n] = { on: [], other: '' });
+      return `<div class="qq">${q.header ? `<span class="chip">${esc(q.header)}</span>` : ''}<b>${esc(q.question)}</b><span class="sm muted">${q.multiSelect ? 'Pick any.' : 'Pick one.'}</span>
+        <div class="qopts">${q.options.map(o => `<button type="button" class="qopt ${cur.on.includes(o.label) ? 'on' : ''}" aria-pressed="${cur.on.includes(o.label)}" data-act="q-pick" data-ask="${a.id}" data-n="${n}" data-label="${esc(o.label)}" data-multi="${q.multiSelect ? 1 : ''}"><b>${esc(o.label)}</b>${o.description ? `<span class="sm muted">${esc(o.description)}</span>` : ''}</button>`).join('')}</div>
+        <input class="inp" data-qother="${a.id}" data-n="${n}" placeholder="Or type your own answer" aria-label="Your own answer" value="${esc(cur.other)}"></div>`;
+    }).join('');
+    return `<div class="qcard qform"><b>Claude asks</b>${qs}<div class="line">${btn('Send answers', 'q-send', `data-key="${key}" data-id="${a.id}" ${sp}`, 'p')}${btn('Skip', sp ? 'sprint-allow' : 'allow', `data-key="${key}" data-id="${a.id}" data-choice="deny" ${sp}`, 'g')}</div></div>`;
   }
   function composer(scope, p) {
     const list = state.prompts.filter(x => !x.projectId || (p && x.projectId === p.id));
@@ -300,7 +312,7 @@
     return `<div class="tcard ${live ? 'live' : ''}"><button type="button" class="tt" data-act="task-open" data-p="${p.id}" data-s="${s.id}" data-t="${t.id}">${i + 1}. ${esc(t.title)}</button>${taskStatus(s, t)}${t.issues?.length && t.state !== 'verified' ? `<span class="sm bad-t">${esc(t.issues[0].slice(0, 140))}${t.issues.length > 1 ? ` (+${t.issues.length - 1} more)` : ''}</span>` : ''}${edit}</div>`;
   }
   function askCards(p, s, live) {
-    return live.flatMap(x => x.asks.map(a => `<div class="tcard ask"><b>${a.kind === 'question' ? 'Claude asks' : 'Claude wants to run'}</b><span class="mono sm">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="row">${btn('Allow once', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="allow"`, 'p sm')}${btn('Deny', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="deny"`, 'sm')}</div></div>`)).join('');
+    return live.flatMap(x => x.asks.map(a => a.kind === 'question' && a.questions?.length ? questionCard(x.id, a, `data-p="${p.id}" data-s="${s.id}"`) : `<div class="tcard ask"><b>${a.kind === 'question' ? 'Claude asks' : 'Claude wants to run'}</b><span class="mono sm">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="row">${btn('Allow once', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="allow"`, 'p sm')}${btn('Deny', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="deny"`, 'sm')}</div></div>`)).join('');
   }
   function sprintDetail(p, s) {
     const done = s.tasks.filter(t => t.state === 'verified').length, n = s.tasks.length, live = sprintLive(s), planning = live.some(x => x.id.endsWith(':chat'));
@@ -417,6 +429,7 @@
     const card = it => {
       const p = it.p, pid = p?.id || '';
       const open = `<button type="button" class="lnk" data-act="go" data-v="chat" data-p="${pid}">Open chat</button>`;
+      if ((it.kind === 'ask' || it.kind === 'sprint-ask') && it.a.kind === 'question' && it.a.questions?.length) return `<div class="card"><b>${esc(p ? p.name : 'Main chat')}${it.s ? ` · ${esc(it.s.name)}` : ''}</b>${questionCard(it.key, it.a, it.s ? `data-p="${pid}" data-s="${it.s.id}"` : '')}</div>`;
       if (it.kind === 'ask') return `<div class="card"><div class="row between">${chip('flag', 'Needs your OK')}<b>${esc(p ? p.name : 'Main chat')}</b></div><span class="mono">${esc(it.a.detail || (it.a.questions || []).map(q => q.question).join('\n'))}</span><div class="row wrapf">${btn('Allow once', 'allow', `data-key="${it.key}" data-id="${it.a.id}" data-choice="allow"`, 'p')}${btn('Deny', 'allow', `data-key="${it.key}" data-id="${it.a.id}" data-choice="deny"`)}</div></div>`;
       if (it.kind === 'job') return `<div class="card"><div class="row between wrapf"><div class="row">${chip(passed(it.j) ? 'ok' : 'bad', passed(it.j) ? 'Ready to approve' : 'Tests failed')}<b>${esc(p.name)}</b></div>${open}</div><b>${esc(it.j.request.split('\n')[0].slice(0, 120))}</b><div class="row wrapf">${btn('Approve', 'approve', `data-p="${pid}" data-job="${it.j.id}"`, 'p')}${btn('See changes', 'go', `data-v="changes" data-p="${pid}" data-job="${it.j.id}"`)}${btn('Undo', 'undo', `data-p="${pid}" data-job="${it.j.id}"`, 'g')}</div></div>`;
       if (it.kind === 'sprint-ask') return `<div class="card"><div class="row between wrapf"><div class="row">${chip('flag', 'Sprint needs your OK')}<b>${esc(p.name)} · ${esc(it.s.name)}</b></div></div><span class="mono">${esc(it.a.detail || (it.a.questions || []).map(q => q.question).join('\n'))}</span><div class="row wrapf">${btn('Allow once', 'sprint-allow', `data-p="${pid}" data-s="${it.s.id}" data-key="${it.key}" data-id="${it.a.id}" data-choice="allow"`, 'p')}${btn('Deny', 'sprint-allow', `data-p="${pid}" data-s="${it.s.id}" data-key="${it.key}" data-id="${it.a.id}" data-choice="deny"`)}</div></div>`;
@@ -568,6 +581,15 @@
       if (act === 'say') { menu = ''; await send(d.scope, d.text); return; }
       if (act === 'start') { await send(d.scope, 'Start. Follow the plan.', true); return; }
       if (act === 'stop') { await (d.key === 'main' ? command('main.stop') : command('talk.stop', {}, d.key.split(':')[0])); return; }
+      if (act === 'q-pick') { const c = picks[d.ask][d.n]; c.on = d.multi ? (c.on.includes(d.label) ? c.on.filter(x => x !== d.label) : [...c.on, d.label]) : [d.label]; render(); return; }
+      if (act === 'q-send') {
+        const live = [...(state.work?.live || []), ...(state.live || [])].find(x => x.id === d.key), ask = live?.asks.find(x => x.id === d.id); if (!ask) return;
+        const answers = {}, sel = picks[d.id] || {};
+        ask.questions.forEach((q, n) => { const c = sel[n] || { on: [], other: '' }, v = [...c.on, c.other.trim()].filter(Boolean).join(', '); if (v) answers[q.question] = v; });
+        if (Object.keys(answers).length < ask.questions.length) { toast('Answer each question, or press Skip.'); return; }
+        if (d.s) { const sp = P(d.p), ss = sp.sprints.find(x => x.id === d.s); await sprintCmd('sprint.answer', sp, ss, { key: d.key, id: d.id, choice: 'allow', answers }); } else await command('work.answer', { key: d.key, id: d.id, choice: 'allow', answers });
+        delete picks[d.id]; return;
+      }
       if (act === 'allow') { await command('work.answer', { key: d.key, id: d.id, choice: d.choice }); return; }
       if (act === 'allow-always') { const pid = d.key.split(':')[0]; await command('project.permission', { mode: 'auto' }, pid); await command('work.answer', { key: d.key, id: d.id, choice: 'allow' }); toast('This chat now runs commands without asking. Change it with the shield icon.'); return; }
       if (act === 'model-menu') { if (!state.modelList?.length && d.key.startsWith('mdl-') && !loading.has('models')) { loading.add('models'); command('talk.commands', {}, d.key.slice(4)).catch(() => undefined).finally(() => loading.delete('models')); }
@@ -657,6 +679,7 @@
     const f = e.target.closest?.('form[data-form="send"]'); if (!f || f.dataset.scope === 'main') return;
     e.preventDefault(); if (addShots(f.dataset.scope, e.dataTransfer?.files || [])) render();
   });
+  document.addEventListener('input', e => { const t = e.target; if (t.dataset?.qother) { const c = (picks[t.dataset.qother] ||= {})[t.dataset.n] ||= { on: [], other: '' }; c.other = t.value; } });
   document.addEventListener('change', e => { if (e.target.dataset?.shots) { addShots(e.target.dataset.shots, e.target.files || []); e.target.value = ''; render(); return; } if (e.target.id) drafts[e.target.id] = e.target.value; });
   document.addEventListener('keydown', e => {
     if (slash && e.target.matches?.('textarea.box')) {

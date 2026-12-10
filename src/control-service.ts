@@ -25,6 +25,14 @@ export function promptImages(x: unknown): PromptImage[] {
     return { mediaType, data };
   });
 }
+// Answers to Claude's questions (AskUserQuestion): question text -> chosen label(s) or the user's own words.
+export function answerMap(x: unknown): Record<string, string> | undefined {
+  if (x === undefined || x === null) return undefined;
+  if (typeof x !== 'object' || Array.isArray(x)) throw new Error('Invalid answers.');
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(x).slice(0, 10)) { if (typeof v !== 'string') throw new Error('Invalid answers.'); out[k.slice(0, 2000)] = v.slice(0, 4000); }
+  return out;
+}
 const readOnlyCommands = new Set(['project.files', 'project.cleanup.preview', 'sprint.context', 'sprint.diff', 'legacy.list', 'job.diff', 'project.suggest', 'talk.commands']);
 const safeUrl = (url: unknown) => { try { return ['http:', 'https:'].includes(new URL(String(url)).protocol); } catch { return false; } };
 
@@ -146,7 +154,7 @@ export class ControlService {
       this.store.save(); return;
     }
     if (c.type === 'prompt.delete') { this.store.data.prompts = this.store.data.prompts.filter(x => x.id !== v.id); this.store.save(); return; }
-    if (c.type === 'work.answer') { this.work.answer(textField(v.key, 'Key', 200), { id: textField(v.id, 'Question ID', 200), choice: v.choice === 'allow' ? 'allow' : 'deny', message: typeof v.message === 'string' ? v.message.slice(0, 4000) : undefined }); return; }
+    if (c.type === 'work.answer') { this.work.answer(textField(v.key, 'Key', 200), { id: textField(v.id, 'Question ID', 200), choice: v.choice === 'allow' ? 'allow' : 'deny', message: typeof v.message === 'string' ? v.message.slice(0, 4000) : undefined, answers: answerMap(v.answers) }); return; }
     const p = this.store.project(c.projectId);
     if (c.type === 'talk.send') { if (!fs.existsSync(p.root)) throw new Error('Project folder not found.'); await this.work.send(p, textField(v.text, 'Message'), v.big === true, promptImages(v.images)); return { accepted: true }; }
     if (c.type === 'talk.commands') return { commands: await this.work.commands(p) };
@@ -276,9 +284,10 @@ export class ControlService {
       if (typeof v.key !== 'string' || !v.key.startsWith(s.id + ':') || !['allow', 'deny'].includes(v.choice)) throw new Error('Invalid approval response.');
       const ask = this.runtime.live.get(v.key)?.asks.get(v.id);
       const message = typeof v.message === 'string' ? v.message.slice(0, 16000) : undefined;
-      if (ask?.kind === 'question' && v.choice === 'allow' && !message?.trim()) throw new Error('Enter an answer to Claude’s question.');
+      const given = answerMap(v.answers);
+      if (ask?.kind === 'question' && v.choice === 'allow' && !given && !message?.trim()) throw new Error('Enter an answer to Claude’s question.');
       this.runtime.answer(v.key, { id: textField(v.id, 'Question ID', 200), choice: v.choice, message,
-        ...(ask?.kind === 'question' ? { answers: Object.fromEntries((ask.questions ?? []).map(q => [q.question, message ?? ''])) } : {}) }); return;
+        ...(ask?.kind === 'question' ? { answers: given ?? Object.fromEntries((ask.questions ?? []).map(q => [q.question, message ?? ''])) } : {}) }); return;
     }
     if (c.type === 'sprint.notes.import') {
       const message = [...s.chat.messages].reverse().find(m => m.role === 'assistant' && /```justcode-notes/.test(m.text));

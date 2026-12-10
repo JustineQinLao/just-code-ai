@@ -160,3 +160,6 @@ body.with-split #rail{width:220px}
 .dots{display:inline-flex;align-items:center;gap:4px;background:var(--surface2);border-radius:999px;padding:3px 6px}.dot{width:18px;height:18px;border-radius:50%;border:0;background:none;cursor:pointer;display:grid;place-items:center;padding:0}
 .dot::after{content:"";width:5px;height:5px;border-radius:50%;background:var(--ink2);opacity:.6}.dot.on{background:var(--surface);box-shadow:0 0 0 2px var(--primary)}.dot.on::after{width:0;height:0}
 .mmenu .mlist .popt{flex:none}
+.qform{display:flex;flex-direction:column;gap:10px}.qq{display:flex;flex-direction:column;gap:6px}.qq .chip{align-self:flex-start}
+.qopts{display:flex;flex-direction:column;gap:6px}.qopt{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:2px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);cursor:pointer;font:inherit}
+.qopt.on{border-color:var(--primary);background:var(--primary-soft);box-shadow:0 0 0 1px var(--primary)}
