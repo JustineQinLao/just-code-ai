@@ -182,7 +182,7 @@
   const branchTag = p => p.branch ? `<span class="tag branch" title="Current branch: quick changes land here">⎇ ${esc(p.branch)}</span>` : '';
   // The / menu: Claude Code's own commands for this project (built-in, yours, skills, plugins), plus /clear.
   let slash = null; const asked = new Set(), loading = new Set();
-  const OWN = [{ name: 'clear', description: 'Start a fresh conversation (the messages above stay visible)' }];
+  const OWN = [{ name: 'clear', description: 'Start a new blank chat (the old one stays in the history)' }];
   // @ mentions: the project's files (fetched once per page load), best matches first: file name, then path.
   const files = {}, filesLoading = new Set();
   function fileList(p) {
@@ -379,11 +379,11 @@
   // Past chats of this project, newest first: open one to continue it (the current chat goes to the history).
   function historyMenu(p) {
     const past = p.talk.past || [], key = 'hist-' + p.id, open = menu === key, busy = !!liveOf(p.id + ':talk');
-    const pop = open ? `<div class="popover" role="menu" aria-label="Chat history"><b class="sm">Chat history</b>${past.length ? past.map(c => `<button type="button" class="popt" role="menuitem" data-act="chat-open" data-p="${p.id}" data-chat="${c.id}" ${busy ? 'disabled' : ''}><span class="grow"><b>${esc(c.title)}</b><span class="sm muted">${new Date(c.at).toLocaleString()} · ${c.messages.length} messages</span></span></button>`).join('') : '<span class="sm muted">No past chats yet. Press + to start a new one; this one stays here.</span>'}</div>` : '';
-    return `<span class="popwrap"><button type="button" class="btn g icon" data-act="ctx-menu" data-key="${key}" aria-haspopup="menu" aria-expanded="${open}" aria-label="Chat history" title="Chat history">🕘</button>${pop}</span>`;
+    const pop = open ? `<div class="popover" role="menu" aria-label="Chat history"><b class="sm">Chat history</b>${past.length ? past.map(c => `<button type="button" class="popt" role="menuitem" data-act="chat-open" data-p="${p.id}" data-chat="${c.id}" ${busy ? 'disabled' : ''}><span class="grow"><b>${esc(c.title)}</b><span class="sm muted">${new Date(c.at).toLocaleString()} · ${c.messages.length} messages</span></span></button>`).join('') : '<span class="sm muted">No past chats yet. Start a new chat and this one stays here.</span>'}</div>` : '';
+    return `<span class="popwrap"><button type="button" class="btn g icon" data-act="ctx-menu" data-key="${key}" aria-haspopup="menu" aria-expanded="${open}" aria-label="Chat history" title="Chat history">${svg('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>')}</button>${pop}</span>`;
   }
   function drawer(p) {
-    return `<aside class="drawer" aria-label="Quick chat"><div class="dhead"><div class="col grow"><b>Quick chat</b><span class="sm muted">Small fixes right in your folder${p.branch ? ` on ⎇ ${esc(p.branch)}` : ''}. Undo anytime.</span></div>${contextRing(p)}<button type="button" class="btn g icon" data-act="say" data-scope="${p.id}" data-text="/clear" ${liveOf(p.id + ':talk') ? 'disabled' : ''} aria-label="New chat" title="New chat">+</button>${historyMenu(p)}${permButton(p)}<button type="button" class="btn g" data-act="drawer-close" aria-label="Close chat">✕</button></div>
+    return `<aside class="drawer" aria-label="Quick chat"><div class="dhead"><div class="col grow"><b>Quick chat</b><span class="sm muted">Small fixes right in your folder${p.branch ? ` on ⎇ ${esc(p.branch)}` : ''}. Undo anytime.</span></div>${contextRing(p)}<button type="button" class="btn g icon" data-act="say" data-scope="${p.id}" data-text="/clear" ${liveOf(p.id + ':talk') ? 'disabled' : ''} aria-label="New chat" title="New chat">${svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>')}</button>${historyMenu(p)}${permButton(p)}<button type="button" class="btn g" data-act="drawer-close" aria-label="Close chat">✕</button></div>
       <div class="msgs" id="msgs">${p.talk.messages.length ? bubbles(p.talk, p) : `<div class="empty"><h2>Quick fixes for ${esc(p.name)}</h2><p class="muted">Small requests are done right away in your folder and can be undone. For bigger work, start a sprint.</p></div>`}${liveBubble(p.id + ':talk')}</div>${composer(p.id, p)}</aside>`;
   }
   function viewBoard(p) {
