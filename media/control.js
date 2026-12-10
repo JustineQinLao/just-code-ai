@@ -4,7 +4,7 @@
   'use strict';
   const $ = s => document.querySelector(s);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  let state, online = false, toastTimer;
+  let state, online = false, toastTimer, lastRoute = '';
   const drafts = {}, picks = {}, diffs = {};
   let route = { v: '', p: '', job: '' };
   const phone = () => matchMedia('(max-width: 760px)').matches;
@@ -539,7 +539,12 @@
       <button type="button" class="pitem" data-act="add-project">＋<span class="nm">Add project</span></button>
       <div class="navg">More</div><button type="button" class="pitem" data-act="go" data-v="prompts">★<span class="nm">Saved prompts</span></button>`;
     const p = P(route.p);
+    // Every scrolled area keeps its place when the page is redrawn (live updates arrive many times a minute).
+    const here = JSON.stringify([route.v, route.p, route.job]), key = e => `${e.tagName}.${e.className}`;
+    const kept = here === lastRoute ? [...$('#main').querySelectorAll('*')].filter(e => e.scrollTop > 0 && e.id !== 'msgs').map(e => { const k = key(e); return [k, [...$('#main').querySelectorAll('*')].filter(x => key(x) === k).indexOf(e), e.scrollTop]; }) : [];
+    lastRoute = here;
     $('#main').innerHTML = route.v === 'main' ? viewMain() : route.v === 'run' && p ? viewRun(p) : route.v === 'changes' && p ? viewChanges(p, route.job) : route.v === 'waiting' ? viewWaiting() : route.v === 'prompts' ? viewPrompts() : p && route.v === 'board' ? viewBoard(p) : '';
+    if (kept.length) { const all = [...$('#main').querySelectorAll('*')]; for (const [k, i, top] of kept) { const e = all.filter(x => key(x) === k)[i]; if (e) e.scrollTop = top; } }
     if (p && route.v === 'board' && drawerOpen) markSeen(p);
     document.body.classList.toggle('in-view', route.v !== 'list');
     const nb = $('#msgs'); if (nb) nb.scrollTop = jump || atBottom ? nb.scrollHeight : oldTop;
