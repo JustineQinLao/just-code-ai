@@ -247,8 +247,7 @@ export class ControlService {
     if (c.type === 'sprint.approve') {
       if (s.revision !== c.revision || ['running', 'queued', 'merged'].includes(s.state)) throw new Error('Plan changed or sprint is already executing.');
       validateTasks(s.tasks); contextFor(p, s);
-      const budget = Number(v.budgetUsd); if (!Number.isFinite(budget) || budget <= 0 || budget > 10000) throw new Error('Set a positive sprint budget (maximum $10,000 estimate).');
-      s.budgetUsd = budget; s.approvedRevision = s.revision; s.error = undefined;
+      s.approvedRevision = s.revision; s.error = undefined;
       this.store.event(p, `You approved plan revision ${s.revision}`, s); this.runtime.queue(p, s); return;
     }
     if (c.type === 'sprint.resume') { this.runtime.queue(p, s); return; }

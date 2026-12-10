@@ -100,9 +100,10 @@ test('stale candidate and dirty target are refused at final merge', async () => 
     s.worktree=path.join(f.dir,'wt');s.branch='candidate';await g.git(f.root,['worktree','add','-b',s.branch,s.worktree,'HEAD']);
     s.verifiedTarget=await g.git(f.root,['rev-parse','HEAD']);fs.writeFileSync(path.join(s.worktree,'new.txt'),'new');await g.commitAll(s.worktree,'new');
     s.verifiedHead=await g.git(s.worktree,['rev-parse','HEAD']);s.approvedRevision=s.revision;s.state='ready';
-    await g.exclude(f.root,false);fs.writeFileSync(path.join(f.root,'dirty.txt'),'mine');
-    await assert.rejects(service.runtime.merge(p,s,s.verifiedHead,s.verifiedTarget),/uncommitted/);
-    fs.unlinkSync(path.join(f.root,'dirty.txt'));await g.git(f.root,['commit','--allow-empty','-m','target moved']);
+    await g.exclude(f.root,false);fs.writeFileSync(path.join(f.root,'new.txt'),'mine');
+    await assert.rejects(service.runtime.merge(p,s,s.verifiedHead,s.verifiedTarget),/uncommitted changes touch files this sprint changes: new\.txt/);
+    assert.equal(fs.readFileSync(path.join(f.root,'new.txt'),'utf8'),'mine','your file is left as it was');
+    fs.unlinkSync(path.join(f.root,'new.txt'));await g.git(f.root,['commit','--allow-empty','-m','target moved']);
     await assert.rejects(service.runtime.merge(p,s,s.verifiedHead,s.verifiedTarget),/moved/);assert.equal(s.state,'blocked');
   } finally {await service.close();f.clean();}
 });
@@ -263,4 +264,25 @@ test('the sign-in command works even when just-code-ai is not on PATH',()=>{
   assert.equal(openCommand('/x/out/cli.js',''),'node "/x/out/cli.js" open');
   const bin=fs.mkdtempSync(path.join(os.tmpdir(),'jc-bin-'));fs.writeFileSync(path.join(bin,'just-code-ai'),'');
   try{assert.equal(openCommand('/x/out/cli.js',bin),'just-code-ai open');}finally{fs.rmSync(bin,{recursive:true,force:true});}
+});
+
+test('a sprint runs without test commands or a budget, links .env, records task steps, one model with effort per step', async () => {
+  const f=await fixture(), options:SessionOptions[]=[], steps:string[]=[];
+  const service=new ControlService(path.join(f.dir,'state'),{bin:()=>'/fake/claude',makeSession:o=>{options.push(o);const s=service.store.data.projects[0]?.sprints[0];if(s)steps.push(s.tasks.map(t=>t.step??'-').join(','));return new FakeSession(o);}});
+  try {
+    const p=await project(service,f.root); p.checks=''; p.model='sonnet';
+    fs.writeFileSync(path.join(f.root,'.env'),'SECRET=1\n');
+    const s=service.store.createSprint(p,'No tests','Goal','main','works');
+    s.tasks=[{id:'one',title:'first',acceptance:'first file',dependsOn:[],state:'todo'}];
+    await service.command({commandId:uid(),type:'sprint.approve',projectId:p.id,sprintId:s.id,revision:s.revision,payload:{}});
+    await waitFor(()=>['ready','blocked'].includes(s.state));assert.equal(s.state,'ready',s.error);
+    assert.equal(s.noChecks,true);assert.ok(s.tasks.every(t=>t.state==='verified'&&t.step===undefined));
+    assert.ok(fs.lstatSync(path.join(s.worktree!,'.env')).isSymbolicLink(),'.env is linked from the real project');
+    assert.ok(steps.some(x=>x.includes('build')),'build step recorded');assert.ok(steps.some(x=>x.includes('review')),'review step recorded');
+    assert.ok(options.every(o=>o.model==='sonnet'),'one model for every step');
+    const build=options.find(o=>!o.readOnly)!,review=options.find(o=>o.readOnly)!;
+    assert.equal(build.effort,'low');assert.equal(review.effort,'low','tiny passing change gets a light review');
+    assert.equal(build.maxBudgetUsd,undefined,'no sprint budget');
+    assert.match(controlGuard(f.root,f.root,false)('Bash',{command:'docker compose down'})!,/Run app/);
+  } finally {await service.close();f.clean();}
 });

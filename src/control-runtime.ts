@@ -8,6 +8,7 @@ import * as g from './git';
 import * as C from './checks';
 import { loadPolicy, violations } from './policy';
 import { findSecrets, SecretsFound } from './secrets';
+import { PROCESS, PROCESS_REFUSAL, linkSettings } from './control-settings';
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 export interface AgentSession {
@@ -44,6 +45,7 @@ export function controlGuard(root: string, cwd: string, readOnly: boolean, extra
     }
     if (tool === 'Bash') {
       const command = String(input.command ?? '');
+      if (PROCESS.test(command)) return PROCESS_REFUSAL;
       if (/\bgit\s+(?:-[^\s]+\s+)*(?:commit|merge|rebase|reset|checkout|switch|push|update-ref|worktree|clean|branch)\b|\.git\b|\.justcode\b/.test(command))
         return 'JustCode owns Git checkpoints and final merge. Do not change branches, Git internals or service state.';
     }
@@ -82,23 +84,16 @@ export class ControlRuntime {
     this.acquire(p);
     if (fs.readFileSync(this.leaseFile(p), 'utf8').trim() !== String(process.pid)) throw new Error('Project ownership changed. Execution stopped.');
   }
-  private remaining(p: ControlProject, s: ControlSprint) {
+  // Policy checks only: no $ caps (subscription use; JustCode never shows or enforces spend for sprints).
+  private allowed(p: ControlProject) {
     const policy = loadPolicy(p.root);
     if (policy.errors.length) throw new Error(policy.errors.join('; '));
     if (policy.policy.allowedModels.length && !policy.policy.allowedModels.includes(p.model)) throw new Error('Model is not allowed by the project policy.');
     if (policy.policy.forbidModes.includes('default')) throw new Error('Project policy forbids the service permission mode.');
-    const caps = [s.budgetUsd > 0 ? s.budgetUsd - s.costUsd : Infinity];
-    const budget = policy.policy.maxCostUsd;
-    if (budget.sprint > 0) caps.push(budget.sprint - s.costUsd);
-    if (budget.project > 0) caps.push(budget.project - p.sprints.reduce((n, x) => n + x.costUsd, 0));
-    // The policy's task cap is also a conservative per-call cap in this workflow.
-    if (budget.task > 0) caps.push(budget.task);
-    const left = Math.min(...caps);
-    if (left <= 0) throw new Error('Budget reached. Raise the sprint/project budget before resuming.');
-    return Number.isFinite(left) ? left : undefined;
   }
 
-  async turn(p: ControlProject, s: ControlSprint, key: string, cwd: string, prompt: string, readOnly: boolean, sessionId?: string): Promise<TurnEnd> {
+  // One model for every step (switching models loses Claude's prompt cache); thinking effort is set per step.
+  async turn(p: ControlProject, s: ControlSprint, key: string, cwd: string, prompt: string, readOnly: boolean, sessionId?: string, effort = 'low'): Promise<TurnEnd> {
     if (this.closed) throw new Error('Service is stopping.');
     if (this.live.has(key)) throw new Error('This conversation is already responding.');
     this.assertOwner(p);
@@ -108,8 +103,7 @@ export class ControlRuntime {
     const id = sessionId ?? uid();
     const session: AgentSession = (this.deps.makeSession ?? (o => new Session(o)))({
       bin, cwd, sessionId: id, resume: !!sessionId && this.hasSession(cwd, id), mode: 'default',
-      model: p.model, effort: p.effort || undefined, isolatedSettings: true,
-      maxBudgetUsd: this.remaining(p, s), tools: readOnly ? ['Read', 'Glob', 'Grep', 'AskUserQuestion'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'AskUserQuestion'],
+      model: p.model, effort, isolatedSettings: true, tools: readOnly ? ['Read', 'Glob', 'Grep', 'AskUserQuestion'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'AskUserQuestion'],
       allowed: readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)'],
       rules: () => [], env: claudeEnv(), idleMs: 60_000, label: `${p.name} / ${s.name}`, readOnly,
       guard: controlGuard(p.root, cwd, readOnly),
@@ -167,8 +161,7 @@ export class ControlRuntime {
     validateTasks(s.tasks); contextFor(p, s);
     if (s.approvedRevision !== s.revision) throw new Error('Approve the current plan before running.');
     if (s.state === 'merged' || s.state === 'running' || s.state === 'ready') throw new Error('This sprint cannot be queued in its current state.');
-    if (!C.checksFor(p.root, p.checks).length) throw new Error('Configure at least one verification command for this project first.');
-    this.acquire(p); this.remaining(p, s);
+    this.acquire(p); this.allowed(p);
     s.state = 'queued'; s.error = undefined;
     this.store.event(p, 'Sprint queued for sequential execution', s); this.pump();
   }
@@ -197,7 +190,8 @@ export class ControlRuntime {
   }
   private async verify(p: ControlProject, s: ControlSprint, signal: AbortSignal) {
     const checks = C.checksFor(s.worktree!, p.checks);
-    if (!checks.length) throw new Error('No verification commands found. Configure project checks.');
+    // No test commands: nothing to run; the review still reads every change.
+    s.noChecks = !checks.length; if (!checks.length) { s.checks = []; this.store.save(); return true; }
     s.phase = 'Running verification'; this.store.save();
     const r = await C.runChecks(checks, s.worktree!, claudeEnv(), 10 * 60_000, signal);
     this.ensureRunning(s); s.checks = r.results; this.store.save();
@@ -205,12 +199,16 @@ export class ControlRuntime {
   }
   private async review(p: ControlProject, s: ControlSprint, from: string, to: string) {
     s.phase = 'Reviewing changes'; this.store.save();
+    const numstat = await g.git(s.worktree!, ['diff', '--numstat', `${from}..${to}`]);
+    const lines = numstat.split('\n').reduce((n, l) => n + (Number(l.split('\t')[0]) || 0) + (Number(l.split('\t')[1]) || 0), 0);
+    // A small change whose checks pass gets a light review.
+    const effort = lines <= 40 && s.checks.every(x => x.ok) ? 'low' : 'medium';
     const diff = await g.git(s.worktree!, ['diff', '--no-ext-diff', '--no-color', '--stat', `${from}..${to}`]);
     // Reviewer reads changed files; complete diff is stored inside the worktree,
     // outside .justcode, only as prompt content when small enough.
     const full = await g.git(s.worktree!, ['diff', '--no-ext-diff', '--no-color', `${from}..${to}`]);
     if (full.length > 180000) throw new Error('Sprint diff exceeds the review context limit. Split the sprint before continuing.');
-    const result = await this.turn(p, s, `${s.id}:review`, s.worktree!, `${contextFor(p, s)}\nReview this exact change for correctness and acceptance criteria. Do not modify files. Checks already ran; inspect source as needed. End with a fenced justcode-review JSON object: {"pass":true,"issues":[]} or {"pass":false,"issues":["specific issue"]}. Missing evidence is not a pass.\n${diff}\n${full}`, true);
+    const result = await this.turn(p, s, `${s.id}:review`, s.worktree!, `${contextFor(p, s)}\nReview this exact change for correctness and acceptance criteria. Do not modify files. Checks already ran; inspect source as needed. End with a fenced justcode-review JSON object: {"pass":true,"issues":[]} or {"pass":false,"issues":["specific issue"]}. Missing evidence is not a pass.\n${diff}\n${full}`, true, undefined, effort);
     this.ensureRunning(s); s.review = result.text;
     const match = /```justcode-review\s*([\s\S]*?)```/.exec(result.text);
     let report: any; try { report = JSON.parse(match?.[1] ?? ''); } catch { throw new Error('Reviewer returned no valid structured verdict. Resume to retry.'); }
@@ -229,6 +227,7 @@ export class ControlRuntime {
       await g.git(p.root, ['worktree', 'add', '-b', s.branch, s.worktree, target]);
     }
     if (!await g.isWorktree(s.worktree)) throw new Error('Sprint worktree is missing. Restore it before resuming.');
+    linkSettings(p.root, s.worktree);
     if (await g.currentBranch(s.worktree) !== s.branch) throw new Error('Sprint worktree branch changed outside JustCode. Inspect it before resuming.');
     this.ensureRunning(s);
     // Setup is an approved part of running this trusted project's checks.
@@ -239,13 +238,21 @@ export class ControlRuntime {
       task.sessionId ??= uid(); s.phase = `Implementing: ${task.title}`; this.store.save();
       let feedback = '';
       for (let round = 0; round < 3; round++) {
+        task.round = round + 1; task.step = 'build'; this.store.save();
+        // The last round thinks harder: the first two did not get there.
         const r = await this.turn(p, s, `${s.id}:build`, s.worktree,
-          `${contextFor(p, s)}\nCurrent task: ${task.title}\nDone when: ${task.acceptance}\nImplement only this task. Preserve prior verified tasks. End with a concise factual handoff. Do not commit.\n${feedback}`, false, task.sessionId);
+          `${contextFor(p, s)}\nCurrent task: ${task.title}\nDone when: ${task.acceptance}\nImplement only this task. Preserve prior verified tasks. End with a concise factual handoff. Do not commit.\n${feedback}`, false, task.sessionId, round === 2 ? 'medium' : 'low');
         task.sessionId = r.sessionId; task.handoff = r.text.slice(-6000); this.ensureRunning(s);
-        if (!await this.verify(p, s, controller.signal)) { feedback = `Fix these verification failures:\n${s.checks.filter(x => !x.ok).map(x => `${x.cmd}\n${x.tail}`).join('\n')}`; continue; }
+        task.step = 'checks'; this.store.save();
+        if (!await this.verify(p, s, controller.signal)) {
+          task.issues = s.checks.filter(x => !x.ok).map(x => `${x.cmd} failed`);
+          feedback = `Fix these verification failures:\n${s.checks.filter(x => !x.ok).map(x => `${x.cmd}\n${x.tail}`).join('\n')}`; continue;
+        }
         task.endHead = await this.checkpoint(p, s, task.title);
+        task.step = 'review'; this.store.save();
         const review = await this.review(p, s, task.startHead, task.endHead);
-        if (review.pass) { task.state = 'verified'; this.store.event(p, `Verified checkpoint: ${task.title}`, s); break; }
+        if (review.pass) { task.state = 'verified'; task.step = undefined; task.issues = undefined; this.store.event(p, `Verified checkpoint: ${task.title}`, s); break; }
+        task.issues = review.issues;
         feedback = `Fix these review findings:\n${review.issues.join('\n')}`;
       }
       if (task.state !== 'verified') throw new Error(`Checks/review still need work after three attempts: ${task.title}. Inspect and resume.`);
@@ -261,7 +268,7 @@ export class ControlRuntime {
     let head = '', feedback = '', passed = false;
     for (let attempt = 0; attempt < 3; attempt++) {
       if (feedback) {
-        await this.turn(p, s, `${s.id}:build`, s.worktree, `${contextFor(p, s)}\nRepair the final sprint candidate without expanding scope. Do not commit.\n${feedback}`, false);
+        await this.turn(p, s, `${s.id}:build`, s.worktree, `${contextFor(p, s)}\nRepair the final sprint candidate without expanding scope. Do not commit.\n${feedback}`, false, undefined, attempt === 2 ? 'medium' : 'low');
         await this.checkpoint(p, s, 'address final sprint verification');
       }
       if (!await this.verify(p, s, controller.signal)) { feedback = s.checks.filter(x => !x.ok).map(x => `${x.cmd}\n${x.tail}`).join('\n'); continue; }
@@ -288,10 +295,14 @@ export class ControlRuntime {
     }
     if ((await g.git(s.worktree!, ['status', '--porcelain'])).trim()) throw new Error('Sprint has uncommitted changes.');
     if (await g.currentBranch(p.root) !== s.target) throw new Error(`Switch your project checkout to ${s.target} before merging.`);
-    if ((await g.git(p.root, ['status', '--porcelain'])).trim()) throw new Error('Your target checkout has uncommitted changes. Commit or move them yourself before merging.');
     const hits = findSecrets(await g.git(s.worktree!, ['diff', '--no-ext-diff', '--unified=0', `${target}..${head}`]));
     if (hits.length) throw new SecretsFound(hits);
     this.store.event(p, `You approved final merge ${head.slice(0, 10)} into ${s.target} at ${target.slice(0, 10)}`, s);
+    // Your own uncommitted edits may stay as long as they are in other files; Git refuses (and changes nothing) otherwise.
+    const touched = new Set((await g.git(p.root, ['diff', '--name-only', `${target}..${head}`])).split('\n').filter(Boolean));
+    const mine = [...(await g.git(p.root, ['diff', '--name-only', 'HEAD'])).split('\n'), ...(await g.git(p.root, ['ls-files', '--others', '--exclude-standard'])).split('\n')].filter(Boolean);
+    const clash = mine.filter(f => touched.has(f));
+    if (clash.length) throw new Error(`Your uncommitted changes touch files this sprint changes: ${clash.slice(0, 8).join(', ')}. Commit or move them, then merge.`);
     await g.git(p.root, ['merge', '--ff-only', head]);
     s.state = 'merged'; s.mergeHead = head; s.phase = 'Merged'; this.store.event(p, 'Sprint merged after your approval', s);
   }

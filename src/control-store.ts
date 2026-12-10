@@ -8,6 +8,8 @@ export interface ControlTask {
   id: string; title: string; acceptance: string; dependsOn: string[];
   state: 'todo' | 'working' | 'verified'; startHead?: string; endHead?: string;
   sessionId?: string; handoff?: string;
+  // While working: the step it is on and the round (1–3); after a failed round, what checks or review found.
+  step?: 'build' | 'checks' | 'review'; round?: number; issues?: string[];
 }
 export interface Conversation {
   sessionId?: string; pastSessions: string[]; contextHash?: string; contextTokens?: number; progressHash?: string;
@@ -19,6 +21,8 @@ export interface ControlSprint {
   tasks: ControlTask[]; chat: Conversation; branch?: string; worktree?: string; target: string;
   baseHead?: string; verifiedHead?: string; verifiedTarget?: string; mergeHead?: string;
   phase?: string; error?: string; checks: CheckResult[]; review?: string;
+  // The project has no test commands: tasks are reviewed without checks.
+  noChecks?: boolean;
   costUsd: number; costSeen: Record<string, number>; budgetUsd: number;
   created: number; updated: number;
 }
