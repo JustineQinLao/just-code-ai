@@ -106,10 +106,12 @@ export class ControlRuntime {
     if (allowedModels.length && !allowedModels.includes(model)) throw new Error(`The project policy does not allow the ${step} model (${model}). Change it in Settings.`);
     const session: AgentSession = (this.deps.makeSession ?? (o => new Session(o)))({
       bin, cwd, sessionId: id, resume: !!sessionId && this.hasSession(cwd, id), mode: 'default',
-      model, effort, isolatedSettings: true, tools: readOnly ? ['Read', 'Glob', 'Grep', 'AskUserQuestion'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'AskUserQuestion'],
+      // The user's own Claude setup (skills, plugins, MCP servers, Claude in Chrome, claude.ai artifacts), like the quick chat.
+      // Built-in tools stay limited (read-only steps cannot edit); other tools ask first unless allowed.
+      model, effort, isolatedSettings: false, personal: true, chrome: true, tools: readOnly ? ['Read', 'Glob', 'Grep', 'AskUserQuestion', 'Skill', 'WebSearch', 'WebFetch'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'AskUserQuestion', 'Skill', 'TodoWrite', 'WebSearch', 'WebFetch'],
       allowed: readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)', ...READ_ONLY_SHELL],
-      rules: () => [], env: claudeEnv(), idleMs: 60_000, label: `${p.name} / ${s.name}`, readOnly,
-      guard: controlGuard(p.root, cwd, readOnly),
+      rules: () => [], env: { ...claudeEnv(), CLAUDE_CODE_ARTIFACT: '1' }, idleMs: 60_000, label: `${p.name} / ${s.name}`, readOnly,
+      guard: controlGuard(p.root, cwd, readOnly, 'any'),
       append: 'Work only within this project and approved sprint scope. Read applicable CLAUDE.md instructions. JustCode manages Git commits, branches and the final merge. Never commit, merge, switch branches, deploy, or modify .git/.justcode. Do not claim tests passed without evidence. Ask when a required product decision is missing.',
     });
     this.live.set(key, session); this.emit();

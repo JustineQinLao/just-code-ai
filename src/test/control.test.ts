@@ -86,7 +86,7 @@ test('sequential tasks checkpoint on one sprint branch and target changes only a
     await waitFor(()=>['ready','blocked'].includes(s.state));assert.equal(s.state,'ready',s.error);
     assert.equal(s.tasks[0].endHead,s.tasks[1].startHead);assert.equal(await g.git(f.root,['rev-parse','HEAD']),base);
     assert.equal(fs.existsSync(path.join(f.root,'first.txt')),false);assert.ok(s.tasks.every(t=>t.state==='verified'));
-    assert.ok(options.every(o=>o.cwd===s.worktree&&o.isolatedSettings&&o.mode==='default'));
+    assert.ok(options.every(o=>o.cwd===s.worktree&&o.personal&&o.chrome&&o.mode==='default'));
     await assert.rejects(service.runtime.merge(p,s,'wrong',base),/verified/);
     await service.runtime.merge(p,s,s.verifiedHead!,s.verifiedTarget!);
     assert.equal(s.state,'merged');assert.equal(fs.readFileSync(path.join(f.root,'second.txt'),'utf8'),'verified fixture work\n');
