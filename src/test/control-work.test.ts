@@ -403,3 +403,28 @@ test('the chat model can be changed from the chat; the next message uses it in t
     assert.deepEqual([o.model, o.sessionId, o.resume], ['opus', 'same', true]);
   } finally { await s.close(); f.clean(); }
 });
+
+test('clean up old JustCode files: preview, then delete the old board, its worktrees and merged branches; keep what the center uses', async () => {
+  const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps);
+  try {
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId, p = s.store.project(id), jc = path.join(p.root, '.justcode');
+    await g.exclude(p.root, false); fs.mkdirSync(jc, { recursive: true });
+    for (const x of ['board.json', 'audit.jsonl', 'policy.json', 'progress.md']) fs.writeFileSync(path.join(jc, x), 'old');
+    for (const d of ['plugin/skills', 'graphify-out', 'center-plugin', 'sprints/a', 'work']) fs.mkdirSync(path.join(jc, d), { recursive: true });
+    fs.writeFileSync(path.join(jc, 'runner.lock'), '1');
+    await g.git(p.root, ['branch', 'jc/old-merged']);
+    await g.git(p.root, ['worktree', 'add', '-q', '-b', 'jc/old-open', path.join(jc, 'worktrees', 't1')]);
+    fs.writeFileSync(path.join(jc, 'worktrees', 't1', 'x.txt'), 'x'); await g.git(path.join(jc, 'worktrees', 't1'), ['add', '.']); await g.git(path.join(jc, 'worktrees', 't1'), ['commit', '-qm', 'unmerged']);
+    await g.git(p.root, ['branch', 'jc/control-keep']); await g.git(p.root, ['branch', 'jc/job-keep']);
+    const pre = (await cmd(s, 'project.cleanup.preview', id)) as any;
+    assert.deepEqual(pre.files.map((x: any) => x.name).sort(), ['audit.jsonl', 'board.json', 'graphify-out', 'plugin', 'policy.json', 'progress.md', 'worktrees']);
+    assert.deepEqual([pre.merged, pre.unmerged], [['jc/old-merged'], ['jc/old-open']]);
+    await cmd(s, 'project.cleanup', id, {});
+    assert.deepEqual(fs.readdirSync(jc).sort(), ['center-plugin', 'runner.lock', 'sprints', 'work']);
+    const branches = (await g.git(p.root, ['branch', '--list', 'jc/*', '--format=%(refname:short)'])).split('\n').sort();
+    assert.deepEqual(branches, ['jc/control-keep', 'jc/job-keep', 'jc/old-open'], 'unmerged work kept unless asked');
+    await cmd(s, 'project.cleanup', id, { unmerged: true });
+    assert.equal(await g.git(p.root, ['branch', '--list', 'jc/old-open']), '');
+    assert.equal(fs.readFileSync(path.join(jc, 'runner.lock'), 'utf8'), '1');
+  } finally { await s.close(); f.clean(); }
+});

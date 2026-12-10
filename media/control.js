@@ -564,7 +564,22 @@
         const p = P(d.p);
         dialog(`${p.name} settings`, field('name', 'Name', p.name) + field('model', 'Chat model', p.model, 'sonnet') + `<label for="f-effort">Effort</label><select class="inp" id="f-effort" name="effort">${['', 'low', 'medium', 'high', 'xhigh', 'max'].map(x => `<option value="${x}" ${p.effort === x ? 'selected' : ''}>${x || 'model default'}</option>`).join('')}</select>` + field('checks', 'Tests to run after each change (auto, or one command per line)', p.checks),
           f => command('project.settings', { name: f.get('name'), model: f.get('model'), effort: f.get('effort'), checks: f.get('checks'), links: p.links }, p.id), 'Save',
-          btn('Remove project', 'remove-project', `data-p="${p.id}"`, 'g'));
+          btn('Remove project', 'remove-project', `data-p="${p.id}"`, 'g') + btn('Clean up old files…', 'cleanup', `data-p="${p.id}"`, 'g'));
+        return;
+      }
+      if (act === 'cleanup') {
+        const p = P(d.p), dl = $('#dialog');
+        dl.innerHTML = '<form><h2>Clean up old JustCode files</h2><p class="muted">Looking…</p></form>'; if (!dl.open) dl.showModal();
+        const r = await command('project.cleanup.preview', {}, p.id);
+        const mb = n => n > 1048576 ? (n / 1048576).toFixed(n > 10485760 ? 0 : 1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+        const none = !r.files.length && !r.merged.length && !r.unmerged.length;
+        dialog(`Clean up ${p.name}`, none ? '<p>Nothing to clean up. Only what the control center uses is left.</p>' : `<p class="sm muted">From the old task board in <span class="mono">.justcode/</span>. Sprints, the quick-chat copy and your own files stay.</p>
+          ${r.boardOpen ? '<div class="banner flag"><div class="grow"><b>Devin has this project open with the old JustCode board</b><span class="sm">It recreates some of these files while it runs. Close the project in Devin first for a clean result.</span></div></div>' : ''}
+          ${r.files.length ? `<h3>Files (${mb(r.files.reduce((n, f) => n + f.size, 0))})</h3><ul class="mdl sm">${r.files.map(f => `<li><span class="mono">${esc(f.name)}</span> · ${mb(f.size)}</li>`).join('')}</ul>` : ''}
+          ${r.merged.length ? `<h3>Merged branches</h3><p class="sm mono">${r.merged.map(esc).join(', ')}</p>` : ''}
+          ${r.unmerged.length ? `<h3>Not merged</h3><p class="sm mono">${r.unmerged.map(esc).join(', ')}</p><label class="row"><input type="checkbox" name="unmerged"> Also delete these. Their work is lost.</label>` : ''}
+          <p class="sm muted">This cannot be undone.</p>`,
+          async f => { if (none) return; const x = await command('project.cleanup', { unmerged: f.get('unmerged') === 'on' }, p.id); toast(`Removed ${x.files.length} item(s) and ${x.branches.length} branch(es).`); }, none ? 'Close' : 'Delete');
         return;
       }
       if (act === 'remove-project') { if (!confirm('Remove this project from JustCode? Your files are not touched.')) return; await command('project.remove', {}, d.p); $('#dialog').close(); go(phone() ? 'list' : 'main'); return; }

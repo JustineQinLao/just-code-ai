@@ -6,13 +6,14 @@ import { ControlRuntime, RuntimeDeps } from './control-runtime';
 import { ControlWork, onPath } from './control-work';
 import { runPlans, RunPlan } from './control-run';
 import { findProjects } from './control-folders';
+import { cleanup, cleanupPreview } from './control-cleanup';
 import * as g from './git';
 import * as C from './checks';
 
 export interface ControlCommand { commandId: string; type: string; projectId?: string; sprintId?: string; revision?: number; payload?: Record<string, any> }
 const kinds = new Set(['decision', 'constraint', 'fact', 'question', 'discovery', 'next']);
 // Their results can be large and repeating them is harmless, so no receipt is kept.
-const readOnlyCommands = new Set(['sprint.context', 'sprint.diff', 'legacy.list', 'job.diff', 'project.suggest', 'talk.commands']);
+const readOnlyCommands = new Set(['project.cleanup.preview', 'sprint.context', 'sprint.diff', 'legacy.list', 'job.diff', 'project.suggest', 'talk.commands']);
 const safeUrl = (url: unknown) => { try { return ['http:', 'https:'].includes(new URL(String(url)).protocol); } catch { return false; } };
 
 const realDir = (value: unknown) => { const given = textField(value, 'Project folder', 4096); try { return fs.realpathSync(given); } catch { throw new Error(`Folder not found: ${given}`); } };
@@ -155,6 +156,12 @@ export class ControlService {
     }
     if (c.type === 'project.visit') { p.lastVisited = Math.min(Number(v.sequence) || 0, this.store.data.sequence); this.store.save(); return; }
     if (c.type === 'project.pin') { p.pinned = !p.pinned; this.store.save(); return; }
+    if (c.type === 'project.cleanup.preview') return cleanupPreview(p.root);
+    if (c.type === 'project.cleanup') {
+      if (p.sprints.some(s => s.state === 'running' || s.state === 'queued') || this.work.live.has(`${p.id}:talk`)) throw new Error('Wait until Claude is done in this project, then clean up.');
+      const r = await cleanup(p.root, v.unmerged === true);
+      this.store.event(p, `Cleaned up old JustCode files: ${r.files.length} item(s), ${r.branches.length} branch(es)`); return r;
+    }
     if (c.type === 'project.model') { p.model = modelId(v.model, 'Chat model'); this.store.event(p, `Chat model: ${p.model}`); return; }
     if (c.type === 'project.settings') {
       if (p.sprints.some(s => ['queued', 'running'].includes(s.state)) || this.runtime.view().some(x => p.sprints.some(s => x.id.startsWith(s.id + ':')))) throw new Error('Wait for active conversations and pause execution before changing settings.');
