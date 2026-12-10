@@ -137,3 +137,17 @@ body.with-split #rail{width:220px}
 .btn.ring{color:var(--ok)}.btn.ring.flag{color:var(--flag)}.btn.ring.bad{color:var(--bad)}.btn.ring svg{display:block}
 .dhead .popover{right:0;left:auto}.popt:disabled{opacity:.45;cursor:default}
 .dhead{position:relative}.dhead .popwrap{position:static}.dhead .popover{left:12px;right:12px;width:auto;top:calc(100% - 4px)}
+
+/* Quick chat drawer: compact, reads like a document, no wasted space */
+.drawer .dhead{padding:8px 10px 8px 14px;gap:2px}.drawer .dhead .btn.icon{padding:6px}
+.dtitle{min-width:0}.dtitle>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.drawer .msgs{padding:12px 14px;gap:10px}
+.drawer .bub{font-size:14px;line-height:1.5}
+.drawer .bub.assistant{max-width:100%;width:100%;background:none;border:0;border-radius:0;padding:2px 0}
+.drawer .bub.user{max-width:88%;padding:8px 12px;border-radius:14px 14px 4px 14px}
+.drawer .bub.error{max-width:100%;padding:8px 12px}
+.drawer .bub p{margin:0 0 8px}.drawer .bub .mdl{padding-left:18px;margin:0 0 8px}.drawer .bub .mdl li{margin:2px 0}
+.drawer .bub .mdh{margin:10px 0 4px;font-size:14.5px}.drawer .bub code{font-size:12.5px;padding:0 4px}
+.drawer .bub pre{font-size:12px;padding:8px 10px;overflow-x:auto;white-space:pre}
+.drawer .bub.assistant+.bub.user{margin-top:6px}
+.drawer .cbox{position:relative}.drawer .ctools .popwrap{position:static}.drawer .ctools .popover.ppop{left:8px;right:8px;width:auto}
