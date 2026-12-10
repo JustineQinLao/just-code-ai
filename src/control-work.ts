@@ -26,6 +26,7 @@ const SMALL_BIG = [
   'Small (clear, a few files): do it now, run the relevant tests if the project has them, then reply with one to three sentences on what changed.',
   'Big or unclear: do not edit files yet. If a product decision is missing, reply with at most 3 questions as a fenced ```justcode-ask JSON array of {"q":"...","options":["suggested answer (suggested)","other answer"]}.',
   'When the user asks for a sprint, or the work needs several separate steps, do not edit files: read what you need, then reply with one or two sentences and one fenced ```justcode-sprint JSON object {"name":"short name","goal":"what it achieves","tasks":[{"title":"...","acceptance":"how to tell it is done"}]}, tasks in order, each small enough to build and review on its own. JustCode adds it to the sprint board; it runs only when the user presses Run.',
+  'When you finish and the natural next step is bigger work (for example running a skill such as /product-skills:analysis-to-plan, then building what it plans), do not only tell the user to type the command: also offer it as a sprint with a fenced ```justcode-sprint block whose tasks name that skill and its arguments in the title or acceptance (for example "Run /product-skills:analysis-to-plan with artifact/x/REVIEW.md"), so each task uses the skill when it runs. Say in one line that it was added to the board and runs only on Run.',
   'Questions about the code need no edits. Never commit, switch branches, push or deploy: JustCode handles Git. Do not claim tests passed without running them.',
   'Never start, stop or restart the app, dev servers, Docker or other processes: the user does that with Run app in JustCode, from the real project folder. If the app needs running, tell them to press Run app. If its port is busy, tell them to open Run app: it names what holds the port, stops an old copy with one click, or opens the copy a background service keeps running.',
   'Quick requests are made right in the user\'s project folder; big jobs run in their own branch folder. Local settings files (.env and similar) are the user\'s real ones: use them, never edit them.',
@@ -334,7 +335,7 @@ export class ControlWork {
   async commands(p: ControlProject) {
     // A list from before the /jc:sprint skill existed is refreshed once.
     // Also refreshed when a plugin, skill or command was installed or changed since it was cached.
-    if (p.commands && Date.now() - p.commands.at < 6 * 3_600_000 && p.commands.list.some(c => c.name === 'jc:sprint') && !setupChangedSince(p.commands.at, p.root)) return p.commands.list;
+    if (p.commands && this.store.data.modelList?.length && Date.now() - p.commands.at < 6 * 3_600_000 && p.commands.list.some(c => c.name === 'jc:sprint') && !setupChangedSince(p.commands.at, p.root)) return p.commands.list;
     const bin = this.deps.bin?.() ?? claudeBin(''); if (!bin) return [];
     const session: AgentSession = (this.deps.makeSession ?? ((x: SessionOptions) => new Session(x)))({
       bin, cwd: p.root, sessionId: uid(), resume: false, mode: 'default', model: p.model, isolatedSettings: false, personal: true,
@@ -343,6 +344,7 @@ export class ControlWork {
     try {
       await session.start();
       const list = await Promise.race([session.listCommands?.() ?? Promise.resolve([]), new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 20_000))]);
+      const models = await session.listModels?.().catch(e => { console.error('Model list:', e?.message ?? e); return []; }); this.store.data.modelList = models?.length ? models : this.store.data.modelList ?? [];
       p.commands = { at: Date.now(), list }; this.store.save(); return list;
     } catch { return p.commands?.list ?? []; } finally { session.kill(); }
   }

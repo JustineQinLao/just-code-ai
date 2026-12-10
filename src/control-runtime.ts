@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { Session, SessionOptions, TurnEnd, Answer, PromptImage } from './session';
+import { Session, SessionOptions, TurnEnd, Answer, PromptImage, ChatModel } from './session';
 import { claudeBin, claudeEnv, sessionExists } from './claude';
 import { ControlStore, ControlProject, ControlSprint, contextFor, stableContext, progressContext, validateTasks, uid } from './control-store';
 import * as g from './git';
@@ -15,6 +15,7 @@ export interface AgentSession {
   steps: Session['steps']; asks: Session['asks']; context: number; open: boolean;
   on(ev: any, fn: (...args: any[]) => void): unknown;
   start(prompt?: string, images?: PromptImage[]): Promise<void>; kill(): void; close(): void; answer(a: Answer): boolean;
+  listModels?(): Promise<ChatModel[]>;
   listCommands?(): Promise<{ name: string; description: string; argumentHint?: string }[]>;
 }
 export interface RuntimeDeps { makeSession?: (o: SessionOptions) => AgentSession; bin?: () => string | undefined; sessionExists?: typeof sessionExists }
@@ -112,7 +113,7 @@ export class ControlRuntime {
       allowed: readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)', ...READ_ONLY_SHELL],
       rules: () => [], env: { ...claudeEnv(), CLAUDE_CODE_ARTIFACT: '1' }, idleMs: 60_000, label: `${p.name} / ${s.name}`, readOnly,
       guard: controlGuard(p.root, cwd, readOnly, 'any'),
-      append: 'Work only within this project and approved sprint scope. Read applicable CLAUDE.md instructions. JustCode manages Git commits, branches and the final merge. Never commit, merge, switch branches, deploy, or modify .git/.justcode. Do not claim tests passed without evidence. Ask when a required product decision is missing.',
+      append: 'Work only within this project and approved sprint scope. Read applicable CLAUDE.md instructions. JustCode manages Git commits, branches and the final merge. Never commit, merge, switch branches, deploy, or modify .git/.justcode. Do not claim tests passed without evidence. Ask when a required product decision is missing. When the task names a skill or slash command (such as /product-skills:analysis-to-plan), run it with the Skill tool and follow it.',
     });
     this.live.set(key, session); this.emit();
     return new Promise<TurnEnd>((resolve, reject) => {

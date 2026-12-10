@@ -174,7 +174,7 @@
   let menu = '';
   // Models as Claude Code names them. Sonnet is the everyday default; Opus thinks deeper at a higher cost.
   const MODELS = [['sonnet', 'Sonnet', 'Everyday work. Fast and capable.'], ['opus', 'Opus', 'Hard problems and planning. Uses more.'], ['haiku', 'Haiku', 'Small, simple jobs. Cheapest.'], ['fable', 'Fable', 'Newest model, if your account has it.']];
-  const modelName = id => (MODELS.find(m => id === m[0] || String(id).startsWith(m[0] + '[')) || [id, id])[1] + (/\[1m\]/.test(id) ? ' 1M' : '');
+  const modelName = id => state.modelList?.find(m => m.value === id)?.name || (MODELS.find(m => id === m[0] || String(id).startsWith(m[0] + '[')) || [id, id])[1] + (/\[1m\]/.test(id) ? ' 1M' : '');
   function permButton(p) {
     const cur = p.permission || 'ask', m = PERM[cur];
     return `<span class="popwrap"><button type="button" class="btn g icon ${cur !== 'ask' ? 'hot' : ''}" data-act="perm-menu" data-p="${p.id}" aria-haspopup="menu" aria-expanded="${menu === p.id}" aria-label="Permissions: ${m.t}" title="Permissions: ${m.t}">${m.icon}</button>${menu === p.id ? `<div class="popover" role="menu" aria-label="Permissions for this chat"><b class="sm">What may Claude do here?</b>${Object.entries(PERM).map(([k, x]) => `<button type="button" class="popt ${k === cur ? 'on' : ''}" role="menuitemradio" aria-checked="${k === cur}" data-act="perm" data-p="${p.id}" data-mode="${k}">${x.icon}<span class="grow"><b>${x.t}</b><span class="sm muted">${x.d}</span></span></button>`).join('')}</div>` : ''}</span>`;
@@ -363,10 +363,16 @@
   // How full Claude's memory of this chat is, out of the model's window. Like Claude Code, Claude compacts by itself
   // when it gets near full; Compact does it now, New session forgets everything.
   const windowOf = p => /\[1m\]|1m$/i.test(p.model || '') ? 1_000_000 : 200_000;
+  // Claude Code's own model menu for this account (falls back to the short list until it has loaded), plus effort.
+  const modelMenu = () => state.modelList?.length ? state.modelList : MODELS.map(([value, name, description]) => ({ value, name, description, efforts: ['low', 'medium', 'high'] }));
+  const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'], effortName = e => ({ xhigh: 'Extra high' }[e] || (e ? e[0].toUpperCase() + e.slice(1) : 'Auto'));
   function modelChip(p) {
-    const key = 'mdl-' + p.id, open = menu === key;
-    const pop = open ? `<div class="popover ppop" role="menu" aria-label="Chat model"><b class="sm">Model for this chat</b><span class="sm muted">Applies from your next message. Sprints use the models in Settings.</span>${MODELS.map(([id, name, d]) => `<button type="button" class="popt ${p.model === id ? 'on' : ''}" role="menuitemradio" aria-checked="${p.model === id}" data-act="chat-model" data-p="${p.id}" data-model="${id}"><span class="grow"><b>${name}</b><span class="sm muted">${d}</span></span></button>`).join('')}</div>` : '';
-    return `<span class="popwrap">${btn(`${esc(modelName(p.model))} ▾`, 'model-menu', `data-key="${key}" aria-haspopup="menu" aria-expanded="${open}" aria-label="Chat model: ${esc(modelName(p.model))}"`, 'cbtn')}${pop}</span>`;
+    const key = 'mdl-' + p.id, open = menu === key, list = modelMenu(), cur = list.find(m => m.value === p.model), name = cur ? cur.name.replace(/ \(.*\)$/, '') : modelName(p.model);
+    const levels = (cur?.efforts?.length ? cur.efforts : []).filter(e => EFFORTS.includes(e));
+    const eff = levels.length ? `<div class="effrow"><span>Effort <span class="muted">(${effortName(p.effort)})</span></span><span class="dots" role="radiogroup" aria-label="Effort">${levels.map(e => `<button type="button" class="dot ${p.effort === e ? 'on' : ''}" role="radio" aria-checked="${p.effort === e}" data-act="chat-effort" data-p="${p.id}" data-effort="${e}" title="${effortName(e)}" aria-label="${effortName(e)}"></button>`).join('')}</span></div>` : '';
+    const pop = open ? `<div class="popover ppop mmenu" role="menu" aria-label="Chat model"><span class="sm muted">Select a model</span><div class="mlist">${list.map(m => `<button type="button" class="popt ${p.model === m.value ? 'on' : ''}" role="menuitemradio" aria-checked="${p.model === m.value}" data-act="chat-model" data-p="${p.id}" data-model="${esc(m.value)}"><span class="grow"><b>${esc(m.name)}</b><span class="sm muted">${esc(m.description)}</span></span>${p.model === m.value ? '<span class="chk">✓</span>' : ''}</button>`).join('')}</div>${eff}</div>` : '';
+    const label = `${esc(name)}${p.effort && levels.length ? ` <span class="muted">${effortName(p.effort)}</span>` : ''}`;
+    return `<span class="popwrap">${btn(`${label} ▾`, 'model-menu', `data-key="${key}" aria-haspopup="menu" aria-expanded="${open}" aria-label="Chat model: ${esc(name)}"`, 'cbtn')}${pop}</span>`;
   }
   function contextRing(p) {
     const W = windowOf(p), used = p.talk.contextTokens || 0, f = Math.min(1, used / W), C = 2 * Math.PI * 8, k = f > .85 ? 'bad' : f > .6 ? 'flag' : 'ok', busy = !!liveOf(p.id + ':talk'), key = 'ctx-' + p.id, open = menu === key;
@@ -564,10 +570,12 @@
       if (act === 'stop') { await (d.key === 'main' ? command('main.stop') : command('talk.stop', {}, d.key.split(':')[0])); return; }
       if (act === 'allow') { await command('work.answer', { key: d.key, id: d.id, choice: d.choice }); return; }
       if (act === 'allow-always') { const pid = d.key.split(':')[0]; await command('project.permission', { mode: 'auto' }, pid); await command('work.answer', { key: d.key, id: d.id, choice: 'allow' }); toast('This chat now runs commands without asking. Change it with the shield icon.'); return; }
-      if (act === 'model-menu') { menu = menu === d.key ? '' : d.key; render(); document.querySelector('.ppop .popt.on')?.focus(); return; }
+      if (act === 'model-menu') { if (!state.modelList?.length && d.key.startsWith('mdl-') && !loading.has('models')) { loading.add('models'); command('talk.commands', {}, d.key.slice(4)).catch(() => undefined).finally(() => loading.delete('models')); }
+        menu = menu === d.key ? '' : d.key; render(); document.querySelector('.ppop .popt.on')?.focus(); return; }
+      if (act === 'chat-effort') { await command('project.model', { effort: d.effort }, d.p); return; }
       if (act === 'chat-model') { menu = ''; await command('project.model', { model: d.model }, d.p); toast(`Chat model: ${modelName(d.model)}. Applies from your next message.`); return; }
       if (act === 'settings-global') {
-        const m = state.models, sel = (name, label, hint) => `<label for="f-${name}">${label}</label><select class="inp" id="f-${name}" name="${name}">${MODELS.map(([id, n]) => `<option value="${id}" ${m[name] === id ? 'selected' : ''}>${n}</option>`).join('')}${MODELS.some(x => x[0] === m[name]) ? '' : `<option value="${esc(m[name])}" selected>${esc(m[name])}</option>`}</select><span class="sm muted">${hint}</span>`;
+        const m = state.models, sel = (name, label, hint) => `<label for="f-${name}">${label}</label><select class="inp" id="f-${name}" name="${name}">${modelMenu().map(x => `<option value="${esc(x.value)}" ${m[name] === x.value ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}${modelMenu().some(x => x.value === m[name]) ? '' : `<option value="${esc(m[name])}" selected>${esc(m[name])}</option>`}</select><span class="sm muted">${hint}</span>`;
         dialog('Settings', `<h3>Sprint models</h3><p class="sm muted">Each step is its own Claude session, so each can use its own model without losing cache. The chat model is picked in each chat.</p>${sel('plan', 'Plan the tasks', 'Short and read-only, but it shapes every task. Opus recommended.')}${sel('build', 'Build each task', 'Uses the most tokens. Sonnet recommended.')}${sel('review', 'Review each task', 'Reads the change against “done when”. Sonnet recommended.')}`,
           f => command('settings.models', { plan: f.get('plan'), build: f.get('build'), review: f.get('review') }));
         return;

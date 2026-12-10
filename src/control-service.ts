@@ -74,7 +74,7 @@ export class ControlService {
         sprints: p.sprints.map(s => ({ ...s, chat: { ...s.chat, messages: s.chat.messages.slice(-50) } })),
         talk: { messages: p.talk.messages.slice(-80), contextTokens: p.talk.contextTokens ?? 0 }, jobs: p.jobs.slice(-30), runPlans: this.plans(p), branch: this.branch(p),
       })), events: recentPerProject(this.store.data.events, 100), live: this.runtime.view(),
-      main: { messages: this.store.data.main.messages.slice(-80) }, prompts: this.store.data.prompts, models: this.store.data.models, work: this.work.view() };
+      main: { messages: this.store.data.main.messages.slice(-80) }, prompts: this.store.data.prompts, models: this.store.data.models, modelList: this.store.data.modelList ?? [], work: this.work.view() };
   }
   command(c: ControlCommand): Promise<unknown> {
     const run = this.serial.then(() => this.apply(c)); this.serial = run.catch(() => undefined); return run;
@@ -185,7 +185,9 @@ export class ControlService {
       const r = await cleanup(p.root, v.unmerged === true);
       this.store.event(p, `Cleaned up old JustCode files: ${r.files.length} item(s), ${r.branches.length} branch(es)`); return r;
     }
-    if (c.type === 'project.model') { p.model = modelId(v.model, 'Chat model'); this.store.event(p, `Chat model: ${p.model}`); return; }
+    if (c.type === 'project.model') {
+      if (v.effort !== undefined) { if (!['', 'low', 'medium', 'high', 'xhigh', 'max'].includes(v.effort)) throw new Error('Invalid effort.'); p.effort = v.effort; if (v.model === undefined) return; }
+      p.model = modelId(v.model, 'Chat model'); this.store.event(p, `Chat model: ${p.model}`); return; }
     if (c.type === 'project.settings') {
       if (p.sprints.some(s => ['queued', 'running'].includes(s.state)) || this.runtime.view().some(x => p.sprints.some(s => x.id.startsWith(s.id + ':')))) throw new Error('Wait for active conversations and pause execution before changing settings.');
       const name = textField(v.name, 'Project name', 200), model = textField(v.model, 'Model', 200);

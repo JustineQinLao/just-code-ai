@@ -87,6 +87,7 @@ export function toolOptions(o: Pick<SessionOptions, 'mcpServers' | 'allowed' | '
 const MAX_STEPS = 400;
 
 // A queue of user messages the SDK reads from: what keeps the session open between turns.
+export interface ChatModel { value: string; name: string; description: string; efforts: string[] }
 export interface PromptImage { mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'; data: string }
 class Inbox implements AsyncIterable<Sdk.SDKUserMessage> {
   private items: Sdk.SDKUserMessage[] = [];
@@ -157,6 +158,11 @@ export class Session {
   private changed() { this.emit('change'); }
 
   get open() { return !this.ended; }
+  // The models this account can use, as Claude Code's own model menu lists them (no model request).
+  async listModels(): Promise<ChatModel[]> {
+    const q: any = this.q; if (!q?.supportedModels) return [];
+    return (await q.supportedModels()).map((m: any) => ({ value: m.value, name: m.displayName ?? m.value, description: m.description ?? '', efforts: m.supportsEffort ? m.supportedEffortLevels ?? ['low', 'medium', 'high'] : [] }));
+  }
   // Slash commands with descriptions, straight from Claude Code (no model request).
   async listCommands(): Promise<{ name: string; description: string; argumentHint?: string }[]> {
     const q: any = this.q; if (!q?.supportedCommands) return [];
@@ -181,7 +187,7 @@ export class Session {
       // Without --chrome a session started by the SDK gets no Claude in Chrome tools, even with the extension connected.
       ...(o.chrome ? { extraArgs: { chrome: null } } : {}),
       settings: (o.isolatedSettings ? {} : sessionSettings(o.settingsFile)) as Sdk.Options['settings'],
-      ...(o.model ? { model: o.model } : {}),
+      ...(o.model && o.model !== 'default' ? { model: o.model } : {}),
       ...(o.effort ? { effort: o.effort as Sdk.Options['effort'] } : {}),
       ...(o.readOnly ? { disallowedTools: ['Agent', 'Task', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'EnterPlanMode', 'ExitPlanMode'] } : o.subagents ? {} : { disallowedTools: ['Agent', 'Task'] }),
       ...(o.agent ? { agent: o.agent } : {}),

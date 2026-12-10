@@ -155,3 +155,8 @@ body.with-split #rail{width:220px}
 .shot img{width:100%;height:100%;object-fit:cover}.shot button{position:absolute;top:2px;right:2px;width:18px;height:18px;border-radius:50%;border:0;background:rgba(0,0,0,.6);color:#fff;font-size:10px;line-height:18px;padding:0;cursor:pointer}
 .imgtag{display:inline-flex;align-items:center;gap:4px;font-size:12px;opacity:.85;margin-bottom:4px}.imgtag svg{width:14px;height:14px}.bub .imgtag{display:flex}
 .bub.user a{color:inherit;text-decoration:underline}.bub.user code{background:rgba(255,255,255,.18);color:inherit}
+.mmenu{min-width:300px}.mmenu .mlist{max-height:46vh;overflow:auto;display:flex;flex-direction:column;gap:2px}.mmenu .popt.on{background:var(--surface2);border-color:transparent}.mmenu .chk{color:var(--ink2);font-size:16px}
+.effrow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px 2px;border-top:1px solid var(--line);margin-top:4px;font-weight:600}
+.dots{display:inline-flex;align-items:center;gap:4px;background:var(--surface2);border-radius:999px;padding:3px 6px}.dot{width:18px;height:18px;border-radius:50%;border:0;background:none;cursor:pointer;display:grid;place-items:center;padding:0}
+.dot::after{content:"";width:5px;height:5px;border-radius:50%;background:var(--ink2);opacity:.6}.dot.on{background:var(--surface);box-shadow:0 0 0 2px var(--primary)}.dot.on::after{width:0;height:0}
+.mmenu .mlist .popt{flex:none}

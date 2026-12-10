@@ -65,7 +65,9 @@ export interface ControlProject {
 }
 export interface Receipt { fingerprint: string; state: 'pending' | 'done' | 'failed'; result?: unknown; error?: string; at: number }
 export interface ControlData {
-  version: 1; revision: number; sequence: number; projects: ControlProject[];
+  version: 1; revision: number;
+  // Claude Code's model menu for this account (names, descriptions, effort levels), refreshed with the / menu.
+  modelList?: { value: string; name: string; description: string; efforts: string[] }[]; sequence: number; projects: ControlProject[];
   events: ControlEvent[]; receipts: Record<string, Receipt>;
   main: Talk; prompts: SavedPrompt[];
   // Sprint models, set once for all projects. Plan, build and review are separate sessions, so each keeps its own cache.
@@ -73,7 +75,7 @@ export interface ControlData {
 }
 export interface SprintModels { plan: string; build: string; review: string }
 export const DEFAULT_MODELS: SprintModels = { plan: 'opus', build: 'sonnet', review: 'sonnet' };
-export const modelId = (v: unknown, name: string) => { if (typeof v !== 'string' || !/^(?:sonnet|opus|haiku|fable|default|claude-[\w.-]+)(?:\[1m\])?$/.test(v)) throw new Error(`${name}: unknown model. Use sonnet, opus, haiku, fable or a claude- model ID.`); return v; };
+export const modelId = (v: unknown, name: string) => { if (typeof v !== 'string' || !/^[a-z][\w.:-]{0,80}(?:\[1m\])?$/.test(v)) throw new Error(`${name}: unknown model. Pick one from the model menu.`); return v; };
 export const DEFAULT_PROMPTS = ['Run tests and fix', 'Review my changes', 'Explain this project simply', 'Update the README'];
 export const uid = () => randomUUID();
 export const textField = (value: unknown, name: string, max = 16000): string => {
