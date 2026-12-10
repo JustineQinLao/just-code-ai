@@ -29,6 +29,10 @@
   const pendingBlock = t => { const m = lastMsg(t); return m?.role === 'assistant' ? (block(m.text, 'ask') ? 'ask' : block(m.text, 'plan') ? 'plan' : '') : ''; };
   const ready = p => p.jobs.filter(j => j.state === 'ready');
   const passed = j => !j.checks || j.checks.every(c => c.ok);
+  // Sprints: open = not merged. Their Claude sessions are keyed "<sprintId>:chat|build|review" in state.live.
+  const openSprints = p => (p.sprints || []).filter(s => s.state !== 'merged');
+  const sprintLive = s => (state.live || []).filter(x => x.id.startsWith(s.id + ':'));
+  const stopped = s => s.state === 'blocked' || (s.state === 'paused' && !!s.error);
   function status(p) {
     const live = liveOf(p.id + ':talk'), app = state.work.apps[p.id];
     if (live?.asks.length) return ['need', 'Claude needs your OK'];
@@ -37,6 +41,11 @@
     const r = ready(p).length, pend = pendingBlock(p.talk), last = lastMsg(p.talk);
     if (pend) return ['need', pend === 'ask' ? 'Question for you' : 'Plan ready: press Start'];
     if (r) return ['need', `${r} change${r > 1 ? 's' : ''} to approve`];
+    const sp = openSprints(p);
+    if (sp.some(s => sprintLive(s).some(x => x.asks.length))) return ['need', 'Sprint needs your OK'];
+    if (sp.some(s => s.state === 'ready')) return ['need', 'Sprint ready to merge'];
+    if (sp.some(s => s.state === 'running' || s.state === 'queued')) return ['busy', 'Sprint running'];
+    if (sp.some(stopped)) return ['bad', 'Sprint stopped'];
     if (last?.role === 'error') return ['bad', 'Something went wrong'];
     if (app?.state === 'failed' && app.busy?.service && app.busy.mine) return ['run', 'App runs in the background'];
     if (app?.state === 'failed') return ['bad', 'App did not start'];
@@ -50,6 +59,10 @@
       const pend = pendingBlock(p.talk); if (pend && !liveOf(p.id + ':talk')) out.push({ kind: pend === 'ask' ? 'question' : 'plan', p });
       for (const j of ready(p)) out.push({ kind: 'job', p, j });
       if (lastMsg(p.talk)?.role === 'error' && !liveOf(p.id + ':talk')) out.push({ kind: 'error', p, text: lastMsg(p.talk).text });
+      for (const sp of openSprints(p)) {
+        for (const x of sprintLive(sp)) for (const a of x.asks) out.push({ kind: 'sprint-ask', p, s: sp, key: x.id, a });
+        if (sp.state === 'ready' || stopped(sp)) out.push({ kind: 'sprint', p, s: sp });
+      }
     }
     return out;
   }
@@ -71,6 +84,7 @@
     $('#copycmd')?.addEventListener('click', async e => { try { await navigator.clipboard.writeText(cmd); } catch { const t = document.createElement('textarea'); t.value = cmd; document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); } e.target.textContent = 'Copied'; });
   }
   const command = (type, payload = {}, projectId) => api('/api/command', { commandId: crypto.randomUUID(), type, projectId, payload });
+  const sprintCmd = (type, p, s, payload = {}) => api('/api/command', { commandId: crypto.randomUUID(), type, projectId: p.id, sprintId: s.id, revision: s.revision, payload });
 
   /* ---------- routing ---------- */
   function go(v, p = '', job = '') { route = { v, p, job }; const h = new URLSearchParams(Object.entries(route).filter(([, x]) => x)).toString(); if (location.hash.slice(1) !== h) history.pushState(null, '', '#' + h); render(true); }
@@ -132,7 +146,7 @@
     return talk.messages.map(m => {
       const asks = m === last && m.role === 'assistant' ? block(m.text, 'ask') : null, plan = m === last && m.role === 'assistant' && !asks ? block(m.text, 'plan') : null;
       const job = p && m.jobId ? p.jobs.find(j => j.id === m.jobId) : null;
-      return `<div class="bub ${m.role}">${format(m.text) || (asks ? 'A few quick questions first:' : plan ? 'Here is my plan:' : '')}${asks ? askCard(m, asks, scope) : ''}${plan ? `<ol class="steps">${plan.map(s => `<li>${esc(typeof s === 'string' ? s : s.title || JSON.stringify(s))}</li>`).join('')}</ol><div class="line">${btn('Start', 'start', `data-scope="${scope}"`, 'p')}<span class="meta">Works in a safe copy until you approve it.</span></div>` : ''}${job ? jobLine(p, job) : ''}</div>`;
+      return `<div class="bub ${m.role}">${format(m.text) || (asks ? 'A few quick questions first:' : plan ? 'Here is my plan:' : '')}${asks ? askCard(m, asks, scope) : ''}${plan ? `<ol class="steps">${plan.map(s => `<li>${esc(typeof s === 'string' ? s : s.title || JSON.stringify(s))}</li>`).join('')}</ol><div class="line">${p ? btn('Make it a sprint', 'to-sprint', `data-p="${p.id}"`, 'p') : ''}${btn(p ? 'Do it now as one job' : 'Start', 'start', `data-scope="${scope}"`, p ? 'g' : 'p')}<span class="meta">${p ? 'A sprint builds, tests and reviews each step, then you merge.' : ''}</span></div>` : ''}${job ? jobLine(p, job) : ''}</div>`;
     }).join('');
   }
   function liveBubble(key) {
@@ -202,6 +216,7 @@
     const app = state.work.apps[p.id], r = ready(p).length;
     return `<div class="phead">${backBtn()}<div class="col grow"><h2>${esc(p.name)}</h2><span class="row sm muted">${branchTag(p)}<span class="mono hide-m ell">${esc(p.root)}</span></span></div>
       ${btn(`▶<span class="hide-m">${app?.state === 'running' ? ' App running' : ' Run app'}</span>`, 'go', `data-v="run" data-p="${p.id}" aria-label="${app?.state === 'running' ? 'App running' : 'Run app'}"`)}
+      ${btn(`Sprints${openSprints(p).length ? ` <span class="cnt">${openSprints(p).length}</span>` : ''}`, 'go', `data-v="sprints" data-p="${p.id}"`)}
       ${p.jobs.length ? btn(`Changes${r ? ` <span class="cnt">${r}</span>` : ''}`, 'go', `data-v="changes" data-p="${p.id}"`) : ''}
       ${permButton(p)}<button type="button" class="btn g" data-act="settings" data-p="${p.id}" aria-label="Project settings">⋯</button></div>
       <div class="msgs" id="msgs">${p.talk.messages.length ? bubbles(p.talk, p) : `<div class="empty"><h2>What should Claude do in ${esc(p.name)}?</h2><p class="muted">Small requests are done right away and can be undone. Big ones get a few questions and a plan first.</p></div>`}${liveBubble(p.id + ':talk')}</div>${composer(p.id, p)}`;
@@ -250,6 +265,46 @@
       <div class="card"><h3>Files · ${(j.files || []).length}</h3>${(j.files || []).map(f => `<div class="row between"><span class="mono">${esc(f.file)}</span><span class="mono"><span class="a">+${f.add}</span> −${f.del}</span></div>`).join('')}${diff}</div>
       ${j.checks?.some(c => !c.ok) ? `<div class="card"><h3>Test output</h3><div class="term">${esc(j.checks.filter(c => !c.ok).map(c => c.cmd + '\n' + c.tail).join('\n\n'))}</div></div>` : ''}</div></div>`;
   }
+  // Status of one task, as the user reads it.
+  function taskRow(p, s, t, i) {
+    const running = s.state === 'running' && t.state === 'working', stuck = t.state === 'working' && stopped(s);
+    const step = { build: 'Building', checks: 'Running tests', review: 'Reviewing' }[t.step] || 'Working';
+    const icon = t.state === 'verified' ? '<span class="ti ok" aria-label="Done">✓</span>' : stuck ? '<span class="ti bad" aria-label="Needs attention">✕</span>' : running ? '<span class="spin" aria-label="Working"></span>' : '<span class="ti" aria-label="To do">○</span>';
+    const what = t.state === 'verified' ? chip('ok', 'Done') : stuck ? chip('bad', 'Needs attention') : running ? chip('pend', `${step}${t.round > 1 ? ` · try ${t.round} of 3` : ''}`) : t.state === 'working' ? chip('flag', `Paused at ${step.toLowerCase()}`) : chip('', 'To do');
+    const edit = s.state === 'draft' && t.state === 'todo' ? `<span class="row">${btn('Edit', 'task-edit', `data-p="${p.id}" data-s="${s.id}" data-t="${t.id}"`, 'g sm')}${btn('Remove', 'task-remove', `data-p="${p.id}" data-s="${s.id}" data-t="${t.id}"`, 'g sm')}</span>` : '';
+    return `<div class="trow">${icon}<div class="col grow"><b>${i + 1}. ${esc(t.title)}</b>${t.acceptance && t.acceptance !== t.title ? `<span class="sm muted">Done when: ${esc(t.acceptance)}</span>` : ''}${t.issues?.length && t.state !== 'verified' ? `<span class="sm bad-t">${t.issues.slice(0, 3).map(esc).join(' · ')}</span>` : ''}</div>${what}${edit}</div>`;
+  }
+  function sprintCard(p, s, open) {
+    const done = s.tasks.filter(t => t.state === 'verified').length, n = s.tasks.length, live = sprintLive(s);
+    const planning = live.some(x => x.id.endsWith(':chat'));
+    const st = { draft: n ? ['flag', 'Plan ready'] : planning ? ['pend', 'Planning…'] : ['flag', 'Needs a plan'], queued: ['pend', 'Starting…'], running: ['pend', 'Running'], paused: stopped(s) ? ['bad', 'Stopped'] : ['flag', 'Paused'], blocked: ['bad', 'Stopped'], ready: ['ok', 'Ready to merge'], merged: ['ok', 'Merged'] }[s.state];
+    const head = `<button type="button" class="shead" data-act="go" data-v="sprints" data-p="${p.id}" data-job="${open ? '' : s.id}" aria-expanded="${open}"><div class="col grow"><b>${esc(s.name)}</b><span class="row wrapf sm muted"><span>${n ? `${done} of ${n} done` : 'No tasks yet'} ·</span>${s.branch ? `<span class="tag branch">⎇ ${esc(s.branch)}</span><span>→</span>` : '<span>goes into</span>'}<span class="tag branch">⎇ ${esc(s.target)}</span>${s.noChecks ? chip('', 'No tests found') : ''}</span></div>${chip(st[0], st[1])}</button>${n ? `<progress class="pbar" value="${done}" max="${n}" aria-label="${done} of ${n} tasks done"></progress>` : ''}`;
+    if (!open) return `<div class="card sprint">${head}</div>`;
+    const asks = live.flatMap(x => x.asks.map(a => `<div class="qcard"><b>${a.kind === 'question' ? 'Claude asks' : 'Claude wants to run something'}</b><span class="mono">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="line">${btn('Allow once', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="allow"`, 'p')}${btn('Deny', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="deny"`)}</div></div>`)).join('');
+    const reply = [...s.chat.messages].reverse().find(m => m.role !== 'user');
+    const chat = s.state === 'draft' ? `${planning ? '<div class="working"><span class="spin"></span><b>Claude is planning the tasks…</b></div>' : reply && (!n || reply.role === 'error') ? `<div class="bub ${reply.role}">${format(reply.text)}</div>` : ''}
+      <form class="row sendrow" data-form="sprint-chat" data-p="${p.id}" data-s="${s.id}"><textarea class="box" id="sbox-${s.id}" rows="1" aria-label="Message to Claude about this plan" placeholder="${n ? 'Ask Claude to change the plan…' : 'Answer Claude, or describe the goal more…'}" ${planning ? 'disabled' : ''}>${esc(drafts['sbox-' + s.id] || '')}</textarea><button class="btn" ${planning ? 'disabled' : ''}>Send</button></form>` : '';
+    const banner = s.state === 'ready' ? `<div class="banner ok"><div class="grow"><b>All ${n} tasks built, tested and reviewed</b><span class="sm">Merge adds them to ⎇ ${esc(s.target)}. Your own unsaved edits stay, unless they are in the same files.</span></div></div>`
+      : s.state === 'merged' ? `<div class="banner ok"><div class="grow"><b>Merged into ⎇ ${esc(s.target)}</b></div></div>`
+      : stopped(s) ? `<div class="banner bad"><div class="grow"><b>The sprint stopped</b><span class="sm">${esc(s.error || '')}</span></div></div>`
+      : s.state === 'running' && s.phase ? `<div class="sm muted">${esc(s.phase)}</div>` : '';
+    const acts = [
+      s.state === 'draft' && n ? btn('▶ Run sprint', 'sprint-run', `data-p="${p.id}" data-s="${s.id}"`, 'p') : '',
+      s.state === 'draft' ? btn('Add task', 'task-add', `data-p="${p.id}" data-s="${s.id}"`) : '',
+      s.state === 'running' || s.state === 'queued' ? btn('Pause', 'sprint-pause', `data-p="${p.id}" data-s="${s.id}"`) : '',
+      s.state === 'paused' || s.state === 'blocked' ? btn('Resume', 'sprint-resume', `data-p="${p.id}" data-s="${s.id}"`, 'p') : '',
+      s.state === 'ready' ? btn('Merge', 'sprint-merge', `data-p="${p.id}" data-s="${s.id}"`, 'p') : '',
+      s.branch && s.state !== 'draft' ? btn('See changes', 'sprint-diff', `data-p="${p.id}" data-s="${s.id}"`) : '',
+      s.state !== 'running' && s.state !== 'queued' ? btn(s.state === 'merged' ? 'Remove from list' : 'Delete', 'sprint-delete', `data-p="${p.id}" data-s="${s.id}"`, 'g') : '',
+    ].join('');
+    return `<div class="card sprint">${head}${banner}${asks}${n ? `<div class="tasks">${s.tasks.map((t, i) => taskRow(p, s, t, i)).join('')}</div>` : ''}${chat}<div class="row wrapf">${acts}</div></div>`;
+  }
+  function viewSprints(p) {
+    const list = [...(p.sprints || [])].sort((a, b) => Number(a.state === 'merged') - Number(b.state === 'merged') || b.created - a.created);
+    const openId = route.job || (list[0] && list[0].state !== 'merged' ? list[0].id : '');
+    return `<div class="phead">${backBtn('chat', p.id)}<div class="col grow"><h2>Sprints</h2><span class="row wrapf sm muted">${esc(p.name)} ${branchTag(p)}</span></div>${btn('+ New sprint', 'sprint-new', `data-p="${p.id}"`, 'p')}${btn('Back to chat', 'go', `data-v="chat" data-p="${p.id}"`, 'g hide-m')}</div>
+      <div class="page"><div class="wrap">${list.map(s => sprintCard(p, s, s.id === openId)).join('') || `<div class="card empty"><h2>No sprints yet</h2><p class="muted">A sprint is a bigger piece of work. Claude splits your goal into tasks; each task is built, tested and reviewed in its own branch, then you merge it all at once. Quick fixes stay in the chat.</p>${btn('+ New sprint', 'sprint-new', `data-p="${p.id}"`, 'p')}</div>`}</div></div>`;
+  }
   function viewWaiting() {
     const items = waiting();
     const card = it => {
@@ -257,6 +312,8 @@
       const open = `<button type="button" class="lnk" data-act="go" data-v="chat" data-p="${pid}">Open chat</button>`;
       if (it.kind === 'ask') return `<div class="card"><div class="row between">${chip('flag', 'Needs your OK')}<b>${esc(p ? p.name : 'Main chat')}</b></div><span class="mono">${esc(it.a.detail || (it.a.questions || []).map(q => q.question).join('\n'))}</span><div class="row wrapf">${btn('Allow once', 'allow', `data-key="${it.key}" data-id="${it.a.id}" data-choice="allow"`, 'p')}${btn('Deny', 'allow', `data-key="${it.key}" data-id="${it.a.id}" data-choice="deny"`)}</div></div>`;
       if (it.kind === 'job') return `<div class="card"><div class="row between wrapf"><div class="row">${chip(passed(it.j) ? 'ok' : 'bad', passed(it.j) ? 'Ready to approve' : 'Tests failed')}<b>${esc(p.name)}</b></div>${open}</div><b>${esc(it.j.request.split('\n')[0].slice(0, 120))}</b><div class="row wrapf">${btn('Approve', 'approve', `data-p="${pid}" data-job="${it.j.id}"`, 'p')}${btn('See changes', 'go', `data-v="changes" data-p="${pid}" data-job="${it.j.id}"`)}${btn('Undo', 'undo', `data-p="${pid}" data-job="${it.j.id}"`, 'g')}</div></div>`;
+      if (it.kind === 'sprint-ask') return `<div class="card"><div class="row between wrapf"><div class="row">${chip('flag', 'Sprint needs your OK')}<b>${esc(p.name)} · ${esc(it.s.name)}</b></div></div><span class="mono">${esc(it.a.detail || (it.a.questions || []).map(q => q.question).join('\n'))}</span><div class="row wrapf">${btn('Allow once', 'sprint-allow', `data-p="${pid}" data-s="${it.s.id}" data-key="${it.key}" data-id="${it.a.id}" data-choice="allow"`, 'p')}${btn('Deny', 'sprint-allow', `data-p="${pid}" data-s="${it.s.id}" data-key="${it.key}" data-id="${it.a.id}" data-choice="deny"`)}</div></div>`;
+      if (it.kind === 'sprint') return `<div class="card"><div class="row between wrapf"><div class="row">${chip(it.s.state === 'ready' ? 'ok' : 'bad', it.s.state === 'ready' ? 'Sprint ready to merge' : 'Sprint stopped')}<b>${esc(p.name)} · ${esc(it.s.name)}</b></div></div>${it.s.state === 'ready' ? '' : `<span class="sm">${esc((it.s.error || '').slice(0, 300))}</span>`}<div class="row wrapf">${btn('Open sprint', 'go', `data-v="sprints" data-p="${pid}" data-job="${it.s.id}"`, 'p')}</div></div>`;
       if (it.kind === 'error') return `<div class="card"><div class="row between wrapf"><div class="row">${chip('bad', 'Stuck')}<b>${esc(p.name)}</b></div></div><span class="sm">${esc(it.text.slice(0, 300))}</span><div class="row wrapf">${btn('Try again', 'say', `data-scope="${pid}" data-text="Try again."`, 'p')}${btn('Open chat', 'go', `data-v="chat" data-p="${pid}"`)}</div></div>`;
       return `<div class="card"><div class="row between wrapf"><div class="row">${chip('flag', it.kind === 'plan' ? 'Plan ready' : 'Question')}<b>${esc(p.name)}</b></div></div><span class="sm">${it.kind === 'plan' ? 'Claude made a plan and waits for Start.' : 'Claude has a few quick questions before it starts.'}</span><div class="row wrapf">${btn(it.kind === 'plan' ? 'Review plan' : 'Answer', 'go', `data-v="chat" data-p="${pid}"`, 'p')}${it.kind === 'plan' ? btn('Start', 'start', `data-scope="${pid}"`) : ''}</div></div>`;
     };
@@ -274,7 +331,7 @@
   function render(jump) {
     if (!state) return;
     if (!route.v) route.v = phone() ? 'list' : state.projects.length ? 'chat' : 'main';
-    if ((route.v === 'chat' || route.v === 'run' || route.v === 'changes') && !P(route.p)) { route.p = state.projects[0]?.id || ''; if (!route.p) route.v = 'main'; }
+    if (['chat', 'run', 'changes', 'sprints'].includes(route.v) && !P(route.p)) { route.p = state.projects[0]?.id || ''; if (!route.p) route.v = 'main'; }
     const a = document.activeElement, focus = a?.id ? { id: a.id, s: a.selectionStart, e: a.selectionEnd } : null;
     const box = $('#msgs'), atBottom = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 60, oldTop = box?.scrollTop;
     const w = waiting().length;
@@ -282,17 +339,17 @@
       ${isPhone ? '' : `<button type="button" class="btn ${phoneOn ? 'on' : ''}" data-act="phone" aria-label="Phone access ${phoneOn ? 'on' : 'off'}" title="Phone access">📱<span class="wlabel">${phoneOn ? ' Phone on' : ''}</span></button>`}
       <button type="button" class="btn" data-act="go" data-v="waiting">📥 <span class="wlabel">Waiting on you</span>${w ? ` <span class="cnt">${w}</span>` : ''}</button>
       <span class="dot ${online ? 'run' : 'bad'}" title="${online ? 'Connected to JustCode' : 'Reconnecting…'}"></span>`;
-    const sel = route.v === 'main' ? 'main' : ['chat', 'run', 'changes'].includes(route.v) ? route.p : '';
+    const sel = route.v === 'main' ? 'main' : ['chat', 'run', 'changes', 'sprints'].includes(route.v) ? route.p : '';
     $('#rail').innerHTML = `<button type="button" class="pitem ${sel === 'main' ? 'on' : ''}" data-act="go" data-v="main" aria-current="${sel === 'main'}">💬<span class="grow"><span class="nm">Main chat</span><span class="st">Sees all projects</span></span></button>
       <div class="navg">Projects</div>${state.projects.map(p => { const [k, t] = status(p); return `<button type="button" class="pitem ${sel === p.id ? 'on' : ''}" data-act="go" data-v="chat" data-p="${p.id}" aria-current="${sel === p.id}"><span class="dot ${k}"></span><span class="grow"><span class="nm">${esc(p.name)}</span><span class="st">${esc(t)}</span></span></button>`; }).join('')}
       <button type="button" class="pitem" data-act="add-project">＋<span class="nm">Add project</span></button>
       <div class="navg">More</div><button type="button" class="pitem" data-act="go" data-v="prompts">★<span class="nm">Saved prompts</span></button>`;
     const p = P(route.p);
-    $('#main').innerHTML = route.v === 'main' ? viewMain() : route.v === 'run' && p ? viewRun(p) : route.v === 'changes' && p ? viewChanges(p, route.job) : route.v === 'waiting' ? viewWaiting() : route.v === 'prompts' ? viewPrompts() : p && route.v === 'chat' ? viewChat(p) : '';
+    $('#main').innerHTML = route.v === 'main' ? viewMain() : route.v === 'run' && p ? viewRun(p) : route.v === 'changes' && p ? viewChanges(p, route.job) : route.v === 'sprints' && p ? viewSprints(p) : route.v === 'waiting' ? viewWaiting() : route.v === 'prompts' ? viewPrompts() : p && route.v === 'chat' ? viewChat(p) : '';
     document.body.classList.toggle('in-view', route.v !== 'list');
     const nb = $('#msgs'); if (nb) nb.scrollTop = jump || atBottom ? nb.scrollHeight : oldTop;
     const f = focus && document.getElementById(focus.id); if (f) { f.focus({ preventScroll: true }); try { f.setSelectionRange(focus.s, focus.e); } catch { /* not a text field */ } }
-    document.title = `${w ? `(${w}) ` : ''}${p && ['chat', 'run', 'changes'].includes(route.v) ? p.name + ' · ' : ''}JustCode`;
+    document.title = `${w ? `(${w}) ` : ''}${p && ['chat', 'run', 'changes', 'sprints'].includes(route.v) ? p.name + ' · ' : ''}JustCode`;
   }
 
   /* ---------- actions ---------- */
@@ -305,6 +362,30 @@
   }
   const field = (name, label, value = '', ph = '') => `<label for="f-${name}">${label}</label><input class="inp" id="f-${name}" name="${name}" value="${esc(value)}" placeholder="${esc(ph)}" required>`;
 
+  async function sprintAction(act, d) {
+    const p = P(d.p), s = p?.sprints.find(x => x.id === d.s), t = s?.tasks.find(x => x.id === d.t);
+    if (act === 'to-sprint') { const r = await command('project.sprintFromChat', {}, p.id); go('sprints', p.id, r.sprintId); toast('Sprint made from the plan. Check the tasks, then press Run.'); return; }
+    if (act === 'sprint-new') {
+      dialog('New sprint', `<label for="f-goal">What should this sprint achieve?</label><textarea class="inp" id="f-goal" name="goal" rows="4" required placeholder="For example: Add price tiers with a page that lists them"></textarea><p class="sm muted">Claude reads the project and splits the goal into tasks. Nothing changes until you press Run.</p>`,
+        async f => { const r = await command('sprint.new', { goal: f.get('goal') }, p.id); go('sprints', p.id, r.sprintId); }, 'Plan it');
+      return;
+    }
+    if (act === 'sprint-allow') { await sprintCmd('sprint.answer', p, s, { key: d.key, id: d.id, choice: d.choice }); return; }
+    if (act === 'sprint-run') { await sprintCmd('sprint.run', p, s); toast('Sprint started. Tasks run one by one.'); return; }
+    if (act === 'sprint-pause') { await sprintCmd('sprint.pause', p, s); return; }
+    if (act === 'sprint-resume') { await sprintCmd('sprint.resume', p, s); return; }
+    if (act === 'sprint-merge') { if (!confirm(`Merge "${s.name}" into ${s.target}?`)) return; await sprintCmd('sprint.merge', p, s, { head: s.verifiedHead, target: s.verifiedTarget }); toast(`Merged into ${s.target}.`); return; }
+    if (act === 'sprint-delete') { if (!confirm(s.state === 'merged' ? 'Remove this sprint from the list? Its work stays in your branch.' : 'Delete this sprint and its branch? Your own branch is not touched.')) return; await sprintCmd('sprint.delete', p, s); go('sprints', p.id); return; }
+    if (act === 'sprint-diff') {
+      const r = await sprintCmd('sprint.diff', p, s), diff = r.text ? `<div class="diff">${r.text.split('\n').map(l => `<div class="${/^\+\+\+|^---|^diff |^@@/.test(l) ? 'h' : l[0] === '+' ? 'a' : l[0] === '-' ? 'd' : ''}">${esc(l) || ' '}</div>`).join('')}</div>` : '<p class="muted">No changes yet.</p>';
+      const dl = $('#dialog'); dl.innerHTML = `<form class="wide"><h2>${esc(s.name)} · changes</h2>${diff}<div class="row"><span class="grow"></span>${btn('Close', 'close-dialog', '', 'p')}</div></form>`; if (!dl.open) dl.showModal(); return;
+    }
+    if (act === 'task-remove') { await sprintCmd('sprint.task.remove', p, s, { taskId: t.id }); return; }
+    if (act === 'task-edit' || act === 'task-add') {
+      dialog(t ? 'Edit task' : 'Add task', field('title', 'Task', t?.title || '') + `<label for="f-acceptance">Done when</label><textarea class="inp" id="f-acceptance" name="acceptance" rows="3" required>${esc(t?.acceptance || '')}</textarea>`,
+        f => sprintCmd(t ? 'sprint.task.edit' : 'sprint.task.add', p, s, { taskId: t?.id, title: f.get('title'), acceptance: f.get('acceptance') }));
+    }
+  }
   let isPhone = false, phoneOn = false, found = null;
   async function addRoot(root) {
     const r = await command('project.add', { root }); $('#dialog').close(); found = null; state = await api('/api/state'); go('chat', r.projectId); toast('Project added.');
@@ -344,7 +425,7 @@
     if (!b || b.disabled) return;
     const d = b.dataset, act = d.act;
     try {
-      if (act === 'go') { go(d.v, d.p || (d.v === 'chat' || d.v === 'run' || d.v === 'changes' ? route.p : ''), d.job || ''); return; }
+      if (act === 'go') { go(d.v, d.p || (['chat', 'run', 'changes', 'sprints'].includes(d.v) ? route.p : ''), d.job || ''); return; }
       if (act === 'slash-pick') { slashPick(d.name); return; }
       if (act === 'split') { showSplit(d.url); if (route.v === 'run') go('chat', route.p); return; }
       if (act === 'split-close') { showSplit(''); return; }
@@ -361,6 +442,7 @@
       if (act === 'allow-always') { const pid = d.key.split(':')[0]; await command('project.permission', { mode: 'auto' }, pid); await command('work.answer', { key: d.key, id: d.id, choice: 'allow' }); toast('This chat now runs commands without asking. Change it with the shield icon.'); return; }
       if (act === 'perm-menu') { menu = menu === d.p ? '' : d.p; render(); document.querySelector('.popt.on')?.focus(); return; }
       if (act === 'perm') { menu = ''; await command('project.permission', { mode: d.mode }, d.p); toast(`Permissions: ${PERM[d.mode].t}`); return; }
+      if (act.startsWith('sprint-') || act.startsWith('task-') || act === 'to-sprint') { await sprintAction(act, d); return; }
       if (act === 'approve') { await command('job.approve', { jobId: d.job }, d.p); toast('Approved and added to your code.'); return; }
       if (act === 'undo') { await command('job.undo', { jobId: d.job }, d.p); toast('Undone. Your code is back as it was.'); return; }
       if (act === 'restore') { await command('job.restore', { jobId: d.job }, d.p); return; }
@@ -393,12 +475,13 @@
     const f = e.target.closest('[data-form]'); if (!f) return; e.preventDefault();
     try {
       if (f.dataset.form === 'add-path') { const v = $('#add-path').value.trim(); if (!v) { $('#add-path').focus(); return; } try { await addRoot(v); } catch (err) { const x = $('#form-error'); x.hidden = false; x.textContent = err.message; } return; }
+      if (f.dataset.form === 'sprint-chat') { const box = f.querySelector('textarea'), text = box.value.trim(), p = P(f.dataset.p), s = p.sprints.find(x => x.id === f.dataset.s); if (!text) return; await sprintCmd('sprint.chat', p, s, { text }); box.value = ''; drafts[box.id] = ''; return; }
       if (f.dataset.form === 'send') { const box = f.querySelector('textarea'), text = box.value.trim(); if (!text) return; await send(f.dataset.scope, text); box.value = ''; return; }
       if (f.dataset.form === 'prompt') { await command('prompt.save', { id: drafts.editPrompt || undefined, text: $('#prompt-text').value, projectId: $('#prompt-scope').value || undefined }); Object.assign(drafts, { editPrompt: '', 'prompt-text': '', 'prompt-scope': '' }); toast('Saved. It shows above the chat box.'); render(); }
     } catch (err) { toast(err.message); }
   });
   document.addEventListener('input', e => {
-    if (e.target.matches?.('textarea.box')) {
+    if (e.target.matches?.('form[data-form="send"] textarea.box')) {
       const scope = e.target.closest('form').dataset.scope, m = /^\/(\S*)$/.exec(e.target.value);
       const next = m && scope !== 'main' ? { scope, q: m[1], idx: slash?.scope === scope && slash.q === m[1] ? slash.idx : 0 } : null;
       if (JSON.stringify(next && [next.scope, next.q]) !== JSON.stringify(slash && [slash.scope, slash.q])) { slash = next; drafts[e.target.id] = e.target.value; render(); }

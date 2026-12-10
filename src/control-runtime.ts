@@ -52,6 +52,17 @@ export function controlGuard(root: string, cwd: string, readOnly: boolean, extra
   };
 }
 
+// Runs dependency setup in a sprint folder, then undoes what it did to files Git sees (a fresh lock file, a rewritten
+// manifest), so only Claude's work is ever saved. Ignored output such as node_modules stays; earlier work is untouched.
+export async function settleSetup(wt: string, setup: () => Promise<boolean>) {
+  const changed = async () => ({ mod: new Set((await g.git(wt, ['diff', '--name-only', 'HEAD'])).split('\n').filter(Boolean)), add: new Set((await g.git(wt, ['ls-files', '--others', '--exclude-standard'])).split('\n').filter(Boolean)) });
+  const before = await changed(), ok = await setup(), after = await changed();
+  for (const f of after.add) if (!before.add.has(f)) fs.rmSync(path.join(wt, f), { force: true });
+  const back = [...after.mod].filter(f => !before.mod.has(f));
+  if (back.length) await g.git(wt, ['checkout', 'HEAD', '--', ...back]);
+  return ok;
+}
+
 export class ControlRuntime {
   readonly live = new Map<string, AgentSession>();
   private controllers = new Map<string, AbortController>();
@@ -227,23 +238,23 @@ export class ControlRuntime {
       await g.git(p.root, ['worktree', 'add', '-b', s.branch, s.worktree, target]);
     }
     if (!await g.isWorktree(s.worktree)) throw new Error('Sprint worktree is missing. Restore it before resuming.');
-    linkSettings(p.root, s.worktree);
     if (await g.currentBranch(s.worktree) !== s.branch) throw new Error('Sprint worktree branch changed outside JustCode. Inspect it before resuming.');
     this.ensureRunning(s);
     // Setup is an approved part of running this trusted project's checks.
-    if (!await C.setupFolder(p.root, s.worktree, 'auto', claudeEnv(), msg => { s.phase = msg.slice(0, 250); this.emit(); })) throw new Error('Sprint dependency setup failed. Inspect setup output before resuming.');
+    if (!await settleSetup(s.worktree, () => C.setupFolder(p.root, s.worktree!, 'auto', claudeEnv(), msg => { s.phase = msg.slice(0, 250); this.emit(); }))) throw new Error('Sprint dependency setup failed. Inspect setup output before resuming.');
+    linkSettings(p.root, s.worktree);
     for (const task of s.tasks) {
       this.ensureRunning(s); if (task.state === 'verified') continue;
       task.state = 'working'; task.startHead ??= await g.git(s.worktree, ['rev-parse', 'HEAD']);
       task.sessionId ??= uid(); s.phase = `Implementing: ${task.title}`; this.store.save();
       let feedback = '';
       for (let round = 0; round < 3; round++) {
-        task.round = round + 1; task.step = 'build'; this.store.save();
+        task.round = round + 1; task.step = 'build'; s.phase = `Building: ${task.title}`; this.store.save();
         // The last round thinks harder: the first two did not get there.
         const r = await this.turn(p, s, `${s.id}:build`, s.worktree,
           `${contextFor(p, s)}\nCurrent task: ${task.title}\nDone when: ${task.acceptance}\nImplement only this task. Preserve prior verified tasks. End with a concise factual handoff. Do not commit.\n${feedback}`, false, task.sessionId, round === 2 ? 'medium' : 'low');
         task.sessionId = r.sessionId; task.handoff = r.text.slice(-6000); this.ensureRunning(s);
-        task.step = 'checks'; this.store.save();
+        task.step = 'checks'; s.phase = 'Running tests'; this.store.save();
         if (!await this.verify(p, s, controller.signal)) {
           task.issues = s.checks.filter(x => !x.ok).map(x => `${x.cmd} failed`);
           feedback = `Fix these verification failures:\n${s.checks.filter(x => !x.ok).map(x => `${x.cmd}\n${x.tail}`).join('\n')}`; continue;

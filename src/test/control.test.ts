@@ -8,7 +8,7 @@ import { EventEmitter } from 'events';
 import { createHash } from 'crypto';
 import { ControlService } from '../control-service';
 import { ControlStore, contextFor, stableContext, pruneReceipts, uid, validateTasks } from '../control-store';
-import { controlGuard, AgentSession } from '../control-runtime';
+import { controlGuard, AgentSession, settleSetup } from '../control-runtime';
 import { startControlServer, openCommand } from '../control-server';
 import { SessionOptions, Answer } from '../session';
 import * as g from '../git';
@@ -337,4 +337,16 @@ test('a reply without a plan leaves the sprint planning; a chat plan becomes a s
     const c=service.store.sprint(p,made.sprintId);
     assert.equal(c.goal,'Build billing');assert.deepEqual(c.tasks.map(t=>t.title),['Step one','Step two']);assert.equal(c.state,'draft');
   } finally {await service.close();f.clean();}
+});
+
+test('files that dependency setup creates or changes never become part of a sprint; earlier work stays', async () => {
+  const f=await fixture();
+  try {
+    fs.writeFileSync(path.join(f.root,'work-in-progress.txt'),'claude was here');
+    const ok=await settleSetup(f.root,async()=>{fs.writeFileSync(path.join(f.root,'package-lock.json'),'{}');fs.appendFileSync(path.join(f.root,'README.md'),'touched');return true;});
+    assert.equal(ok,true);
+    assert.equal(fs.existsSync(path.join(f.root,'package-lock.json')),false,'new lock file removed');
+    assert.equal(fs.readFileSync(path.join(f.root,'README.md'),'utf8'),'fixture\n','changed tracked file restored');
+    assert.equal(fs.readFileSync(path.join(f.root,'work-in-progress.txt'),'utf8'),'claude was here','work from before setup kept');
+  } finally {f.clean();}
 });
