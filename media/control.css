@@ -83,4 +83,22 @@ body.with-split #rail{width:220px}
 .pbar{appearance:none;width:100%;height:6px;border:0;border-radius:99px;background:var(--surface2);overflow:hidden}.pbar::-webkit-progress-bar{background:var(--surface2)}.pbar::-webkit-progress-value{background:var(--ok)}.pbar::-moz-progress-bar{background:var(--ok)}
 .tasks{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:10px}.trow{display:flex;gap:10px;align-items:center;padding:10px 12px;border-top:1px solid var(--line);flex-wrap:wrap}.trow:first-child{border-top:0}
 .ti{width:18px;text-align:center;font-weight:700;flex:none}.ti.ok{color:var(--ok)}.ti.bad{color:var(--bad)}.bad-t{color:var(--bad)}
-.btn.sm{padding:4px 8px;font-size:12.5px}#dialog form.wide{width:min(900px,92vw)}#dialog .diff{max-height:60vh;overflow:auto}
+.btn.sm{padding:4px 8px;font-size:12.5px}dialog:has(form.wide){width:min(900px,94vw)}dialog{max-height:90vh;overflow:auto}dialog .bub{max-width:100%;overflow-wrap:anywhere}dialog h3{margin:6px 0 0;font-size:14px}dialog .chip{align-self:flex-start}#dialog .diff{max-height:60vh;overflow:auto}
+/* Project page: board first, quick chat in a drawer */
+.proj{flex:1;display:flex;min-height:0;min-width:0}.boardpane{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
+.drawer{width:min(440px,42vw);flex:none;display:flex;flex-direction:column;border-left:1px solid var(--line);background:var(--bg);min-height:0}
+.dhead{display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--surface)}
+.board{max-width:1500px;margin:0 auto;display:flex;flex-direction:column;gap:14px}.sbar{gap:10px}.sname{font-size:16px}
+.cols{display:grid;grid-template-columns:repeat(4,minmax(200px,1fr));gap:12px;align-items:start}
+.lane{background:var(--surface2);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px;min-height:140px}
+.lane h4{margin:0 2px 2px;font-size:13px;display:flex;justify-content:space-between;color:var(--ink2);text-transform:uppercase;letter-spacing:.03em}
+.cnt0{font-weight:600;color:var(--ink2)}
+.tcard{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.tcard.live{border-color:var(--pend);box-shadow:0 0 0 1px var(--pend) inset}.tcard.ask{border-color:var(--flag);background:var(--flag-soft)}
+.tcard .tt{all:unset;cursor:pointer;font-weight:600;line-height:1.35}.tcard .tt:hover{text-decoration:underline}.tcard .tt:focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:4px}
+.inp.pick{width:auto;max-width:220px;padding:8px 10px}.btn.on{background:var(--primary-soft);border-color:var(--primary)}.spin.sm{width:10px;height:10px;margin:0;display:inline-block}
+.stepper{display:flex;gap:6px;list-style:none;padding:0;margin:8px 0;flex-wrap:wrap}.stepper li{padding:4px 10px;border-radius:99px;background:var(--surface2);font-size:13px;color:var(--ink2)}
+.stepper li.ok{background:var(--ok-soft);color:var(--ok)}.stepper li.now{background:var(--pend-soft);color:var(--pend);font-weight:700}
+.boardpane{container-type:inline-size}@container (max-width:900px){.cols{grid-template-columns:repeat(2,minmax(160px,1fr))}}@container (max-width:520px){.cols{grid-template-columns:1fr}.lane{min-height:0}}
+.sbar .tag.branch{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:760px){.cols{grid-template-columns:1fr}.drawer{position:fixed;inset:0;width:auto;z-index:30;border-left:0}.inp.pick{max-width:130px}}

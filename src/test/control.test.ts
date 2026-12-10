@@ -350,3 +350,17 @@ test('files that dependency setup creates or changes never become part of a spri
     assert.equal(fs.readFileSync(path.join(f.root,'work-in-progress.txt'),'utf8'),'claude was here','work from before setup kept');
   } finally {f.clean();}
 });
+
+test('sprint turns run read-only shell commands without asking; other commands still ask', async () => {
+  const f=await fixture(), options:SessionOptions[]=[];
+  const service=new ControlService(path.join(f.dir,'state'),{bin:()=>'/fake/claude',makeSession:o=>{options.push(o);return new FakeSession(o);}});
+  try {
+    const p=await project(service,f.root),s=service.store.createSprint(p,'S','G','main','works');
+    s.tasks=[{id:'t',title:'build',acceptance:'works',dependsOn:[],state:'todo'}];
+    await service.command({commandId:uid(),type:'sprint.run',projectId:p.id,sprintId:s.id,revision:s.revision,payload:{}});
+    await waitFor(()=>['ready','blocked'].includes(s.state));
+    const build=options.find(o=>!o.readOnly)!;
+    for (const r of ['Bash(git status:*)','Bash(cat:*)','Bash(xxd:*)','Bash(ls:*)']) assert.ok(build.allowed!.includes(r),r);
+    assert.ok(!build.allowed!.includes('Bash'),'other commands still ask');
+  } finally {await service.close();f.clean();}
+});

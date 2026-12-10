@@ -63,6 +63,9 @@ export async function settleSetup(wt: string, setup: () => Promise<boolean>) {
   return ok;
 }
 
+// Shell commands that only look at files or Git: a sprint runs them without asking. Writes and the rest still ask.
+const READ_ONLY_SHELL = ['git status', 'git diff', 'git log', 'git show', 'ls', 'cat', 'head', 'tail', 'wc', 'xxd', 'od', 'grep', 'pwd'].map(c => `Bash(${c}:*)`);
+
 export class ControlRuntime {
   readonly live = new Map<string, AgentSession>();
   private controllers = new Map<string, AbortController>();
@@ -115,7 +118,7 @@ export class ControlRuntime {
     const session: AgentSession = (this.deps.makeSession ?? (o => new Session(o)))({
       bin, cwd, sessionId: id, resume: !!sessionId && this.hasSession(cwd, id), mode: 'default',
       model: p.model, effort, isolatedSettings: true, tools: readOnly ? ['Read', 'Glob', 'Grep', 'AskUserQuestion'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'AskUserQuestion'],
-      allowed: readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)'],
+      allowed: readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)', ...READ_ONLY_SHELL],
       rules: () => [], env: claudeEnv(), idleMs: 60_000, label: `${p.name} / ${s.name}`, readOnly,
       guard: controlGuard(p.root, cwd, readOnly),
       append: 'Work only within this project and approved sprint scope. Read applicable CLAUDE.md instructions. JustCode manages Git commits, branches and the final merge. Never commit, merge, switch branches, deploy, or modify .git/.justcode. Do not claim tests passed without evidence. Ask when a required product decision is missing.',

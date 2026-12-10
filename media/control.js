@@ -87,8 +87,8 @@
   const sprintCmd = (type, p, s, payload = {}) => api('/api/command', { commandId: crypto.randomUUID(), type, projectId: p.id, sprintId: s.id, revision: s.revision, payload });
 
   /* ---------- routing ---------- */
-  function go(v, p = '', job = '') { route = { v, p, job }; const h = new URLSearchParams(Object.entries(route).filter(([, x]) => x)).toString(); if (location.hash.slice(1) !== h) history.pushState(null, '', '#' + h); render(true); }
-  function parseHash() { const h = new URLSearchParams(location.hash.slice(1)); route = { v: h.get('v') || '', p: h.get('p') || '', job: h.get('job') || '' }; }
+  function go(v, p = '', job = '') { if (v === 'chat') { v = 'board'; drawerOpen = true; localStorage.setItem('jc-drawer', '1'); } if (v === 'sprints') v = 'board'; route = { v, p, job }; const h = new URLSearchParams(Object.entries(route).filter(([, x]) => x)).toString(); if (location.hash.slice(1) !== h) history.pushState(null, '', '#' + h); render(true); }
+  function parseHash() { const h = new URLSearchParams(location.hash.slice(1)); route = { v: h.get('v') || '', p: h.get('p') || '', job: h.get('job') || '' }; if (route.v === 'chat' || route.v === 'sprints') route.v = 'board'; }
 
   /* ---------- pieces ---------- */
   const btn = (label, act, data = '', cls = '') => `<button type="button" class="btn ${cls}" data-act="${act}" ${data}>${label}</button>`;
@@ -212,15 +212,6 @@
   const backBtn = (v = 'list', p = '') => `<button type="button" class="btn g back" data-act="go" data-v="${v}" data-p="${p}" aria-label="Back">‹</button>`;
 
   /* ---------- views ---------- */
-  function viewChat(p) {
-    const app = state.work.apps[p.id], r = ready(p).length;
-    return `<div class="phead">${backBtn()}<div class="col grow"><h2>${esc(p.name)}</h2><span class="row sm muted">${branchTag(p)}<span class="mono hide-m ell">${esc(p.root)}</span></span></div>
-      ${btn(`▶<span class="hide-m">${app?.state === 'running' ? ' App running' : ' Run app'}</span>`, 'go', `data-v="run" data-p="${p.id}" aria-label="${app?.state === 'running' ? 'App running' : 'Run app'}"`)}
-      ${btn(`Sprints${openSprints(p).length ? ` <span class="cnt">${openSprints(p).length}</span>` : ''}`, 'go', `data-v="sprints" data-p="${p.id}"`)}
-      ${p.jobs.length ? btn(`Changes${r ? ` <span class="cnt">${r}</span>` : ''}`, 'go', `data-v="changes" data-p="${p.id}"`) : ''}
-      ${permButton(p)}<button type="button" class="btn g" data-act="settings" data-p="${p.id}" aria-label="Project settings">⋯</button></div>
-      <div class="msgs" id="msgs">${p.talk.messages.length ? bubbles(p.talk, p) : `<div class="empty"><h2>What should Claude do in ${esc(p.name)}?</h2><p class="muted">Small requests are done right away and can be undone. Big ones get a few questions and a plan first.</p></div>`}${liveBubble(p.id + ':talk')}</div>${composer(p.id, p)}`;
-  }
   function viewMain() {
     const t = state.main;
     return `<div class="phead">${backBtn()}<div class="col grow"><h2>Main chat</h2><span class="sm muted">Sees all your projects. Only reads, never changes anything.</span></div></div>
@@ -265,28 +256,40 @@
       <div class="card"><h3>Files · ${(j.files || []).length}</h3>${(j.files || []).map(f => `<div class="row between"><span class="mono">${esc(f.file)}</span><span class="mono"><span class="a">+${f.add}</span> −${f.del}</span></div>`).join('')}${diff}</div>
       ${j.checks?.some(c => !c.ok) ? `<div class="card"><h3>Test output</h3><div class="term">${esc(j.checks.filter(c => !c.ok).map(c => c.cmd + '\n' + c.tail).join('\n\n'))}</div></div>` : ''}</div></div>`;
   }
-  // Status of one task, as the user reads it.
-  function taskRow(p, s, t, i) {
-    const running = s.state === 'running' && t.state === 'working', stuck = t.state === 'working' && stopped(s);
-    const step = { build: 'Building', checks: 'Running tests', review: 'Reviewing' }[t.step] || 'Working';
-    const icon = t.state === 'verified' ? '<span class="ti ok" aria-label="Done">✓</span>' : stuck ? '<span class="ti bad" aria-label="Needs attention">✕</span>' : running ? '<span class="spin" aria-label="Working"></span>' : '<span class="ti" aria-label="To do">○</span>';
-    const what = t.state === 'verified' ? chip('ok', 'Done') : stuck ? chip('bad', 'Needs attention') : running ? chip('pend', `${step}${t.round > 1 ? ` · try ${t.round} of 3` : ''}`) : t.state === 'working' ? chip('flag', `Paused at ${step.toLowerCase()}`) : chip('', 'To do');
-    const edit = s.state === 'draft' && t.state === 'todo' ? `<span class="row">${btn('Edit', 'task-edit', `data-p="${p.id}" data-s="${s.id}" data-t="${t.id}"`, 'g sm')}${btn('Remove', 'task-remove', `data-p="${p.id}" data-s="${s.id}" data-t="${t.id}"`, 'g sm')}</span>` : '';
-    return `<div class="trow">${icon}<div class="col grow"><b>${i + 1}. ${esc(t.title)}</b>${t.acceptance && t.acceptance !== t.title ? `<span class="sm muted">Done when: ${esc(t.acceptance)}</span>` : ''}${t.issues?.length && t.state !== 'verified' ? `<span class="sm bad-t">${t.issues.slice(0, 3).map(esc).join(' · ')}</span>` : ''}</div>${what}${edit}</div>`;
+  // Project page: the selected sprint as a board. Quick chat lives in a drawer on the right.
+  const sprintOrder = x => ({ running: 0, queued: 1, ready: 2, blocked: 3, paused: 3, draft: 4, merged: 9 }[x.state] ?? 5);
+  const sprintsOf = p => [...(p.sprints || [])].sort((a, b) => sprintOrder(a) - sprintOrder(b) || b.created - a.created);
+  const pickSprint = p => (p.sprints || []).find(x => x.id === route.job) || sprintsOf(p)[0];
+  const seenKey = p => 'jc-seen-' + p.id;
+  const unread = p => { const at = Number(localStorage.getItem(seenKey(p)) || 0); return p.talk.messages.filter(m => m.role !== 'user' && m.at > at).length; };
+  const markSeen = p => { const m = lastMsg(p.talk); if (m) localStorage.setItem(seenKey(p), String(m.at)); };
+  let drawerOpen = localStorage.getItem('jc-drawer') === '1';
+  function setDrawer(on) { drawerOpen = on; localStorage.setItem('jc-drawer', on ? '1' : '0'); render(true); if (on) setTimeout(() => document.getElementById('box-' + route.p)?.focus(), 0); }
+  const lane = (s, t) => t.state === 'verified' ? 'done' : t.state === 'working' && stopped(s) ? 'need' : t.state === 'working' ? 'working' : 'todo';
+  const STEP = { build: 'Building', checks: 'Running tests', review: 'Reviewing' };
+  function taskStatus(s, t) {
+    const l = lane(s, t), step = STEP[t.step] || 'Working';
+    if (l === 'done') return chip('ok', 'Done');
+    if (l === 'need') return chip('bad', t.issues?.length ? 'Needs attention' : 'Stopped');
+    if (l === 'working') return s.state === 'running' ? chip('pend', `${step}${t.round > 1 ? ` · try ${t.round} of 3` : ''}`) : chip('flag', `Paused at ${step.toLowerCase()}`);
+    return chip('', s.state === 'draft' ? 'Planned' : 'To do');
   }
-  function sprintCard(p, s, open) {
-    const done = s.tasks.filter(t => t.state === 'verified').length, n = s.tasks.length, live = sprintLive(s);
-    const planning = live.some(x => x.id.endsWith(':chat'));
-    const st = { draft: n ? ['flag', 'Plan ready'] : planning ? ['pend', 'Planning…'] : ['flag', 'Needs a plan'], queued: ['pend', 'Starting…'], running: ['pend', 'Running'], paused: stopped(s) ? ['bad', 'Stopped'] : ['flag', 'Paused'], blocked: ['bad', 'Stopped'], ready: ['ok', 'Ready to merge'], merged: ['ok', 'Merged'] }[s.state];
-    const head = `<button type="button" class="shead" data-act="go" data-v="sprints" data-p="${p.id}" data-job="${open ? '' : s.id}" aria-expanded="${open}"><div class="col grow"><b>${esc(s.name)}</b><span class="row wrapf sm muted"><span>${n ? `${done} of ${n} done` : 'No tasks yet'} ·</span>${s.branch ? `<span class="tag branch">⎇ ${esc(s.branch)}</span><span>→</span>` : '<span>goes into</span>'}<span class="tag branch">⎇ ${esc(s.target)}</span>${s.noChecks ? chip('', 'No tests found') : ''}</span></div>${chip(st[0], st[1])}</button>${n ? `<progress class="pbar" value="${done}" max="${n}" aria-label="${done} of ${n} tasks done"></progress>` : ''}`;
-    if (!open) return `<div class="card sprint">${head}</div>`;
-    const asks = live.flatMap(x => x.asks.map(a => `<div class="qcard"><b>${a.kind === 'question' ? 'Claude asks' : 'Claude wants to run something'}</b><span class="mono">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="line">${btn('Allow once', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="allow"`, 'p')}${btn('Deny', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="deny"`)}</div></div>`)).join('');
-    const reply = [...s.chat.messages].reverse().find(m => m.role !== 'user');
-    const chat = s.state === 'draft' ? `${planning ? '<div class="working"><span class="spin"></span><b>Claude is planning the tasks…</b></div>' : reply && (!n || reply.role === 'error') ? `<div class="bub ${reply.role}">${format(reply.text)}</div>` : ''}
-      <form class="row sendrow" data-form="sprint-chat" data-p="${p.id}" data-s="${s.id}"><textarea class="box" id="sbox-${s.id}" rows="1" aria-label="Message to Claude about this plan" placeholder="${n ? 'Ask Claude to change the plan…' : 'Answer Claude, or describe the goal more…'}" ${planning ? 'disabled' : ''}>${esc(drafts['sbox-' + s.id] || '')}</textarea><button class="btn" ${planning ? 'disabled' : ''}>Send</button></form>` : '';
+  function tcard(p, s, t, i) {
+    const edit = s.state === 'draft' && t.state === 'todo' ? `<div class="row">${btn('Edit', 'task-edit', `data-p="${p.id}" data-s="${s.id}" data-t="${t.id}"`, 'g sm')}${btn('Remove', 'task-remove', `data-p="${p.id}" data-s="${s.id}" data-t="${t.id}"`, 'g sm')}</div>` : '';
+    const live = s.state === 'running' && t.state === 'working';
+    return `<div class="tcard ${live ? 'live' : ''}"><button type="button" class="tt" data-act="task-open" data-p="${p.id}" data-s="${s.id}" data-t="${t.id}">${i + 1}. ${esc(t.title)}</button>${taskStatus(s, t)}${t.issues?.length && t.state !== 'verified' ? `<span class="sm bad-t">${esc(t.issues[0].slice(0, 140))}${t.issues.length > 1 ? ` (+${t.issues.length - 1} more)` : ''}</span>` : ''}${edit}</div>`;
+  }
+  function askCards(p, s, live) {
+    return live.flatMap(x => x.asks.map(a => `<div class="tcard ask"><b>${a.kind === 'question' ? 'Claude asks' : 'Claude wants to run'}</b><span class="mono sm">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="row">${btn('Allow once', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="allow"`, 'p sm')}${btn('Deny', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="deny"`, 'sm')}</div></div>`)).join('');
+  }
+  function sprintBoard(p, s) {
+    const done = s.tasks.filter(t => t.state === 'verified').length, n = s.tasks.length, live = sprintLive(s), planning = live.some(x => x.id.endsWith(':chat'));
+    const busy = state.projects.flatMap(q => q.sprints || []).find(x => x.state === 'running' && x.id !== s.id);
+    const st = { draft: n ? ['flag', 'Plan ready'] : planning ? ['pend', 'Planning…'] : ['flag', 'Needs a plan'], queued: ['pend', busy ? 'Waiting its turn' : 'Starting…'], running: ['pend', 'Running'], paused: stopped(s) ? ['bad', 'Stopped'] : ['flag', 'Paused'], blocked: ['bad', 'Stopped'], ready: ['ok', 'Ready to merge'], merged: ['ok', 'Merged'] }[s.state];
     const banner = s.state === 'ready' ? `<div class="banner ok"><div class="grow"><b>All ${n} tasks built, tested and reviewed</b><span class="sm">Merge adds them to ⎇ ${esc(s.target)}. Your own unsaved edits stay, unless they are in the same files.</span></div></div>`
       : s.state === 'merged' ? `<div class="banner ok"><div class="grow"><b>Merged into ⎇ ${esc(s.target)}</b></div></div>`
       : stopped(s) ? `<div class="banner bad"><div class="grow"><b>The sprint stopped</b><span class="sm">${esc(s.error || '')}</span></div></div>`
+      : s.state === 'queued' && busy ? `<div class="banner flag"><div class="grow"><b>Waits for “${esc(busy.name)}”</b><span class="sm">One sprint runs at a time. This one starts when that one finishes or pauses.</span></div></div>`
       : s.state === 'running' && s.phase ? `<div class="sm muted">${esc(s.phase)}</div>` : '';
     const acts = [
       s.state === 'draft' && n ? btn('▶ Run sprint', 'sprint-run', `data-p="${p.id}" data-s="${s.id}"`, 'p') : '',
@@ -297,13 +300,45 @@
       s.branch && s.state !== 'draft' ? btn('See changes', 'sprint-diff', `data-p="${p.id}" data-s="${s.id}"`) : '',
       s.state !== 'running' && s.state !== 'queued' ? btn(s.state === 'merged' ? 'Remove from list' : 'Delete', 'sprint-delete', `data-p="${p.id}" data-s="${s.id}"`, 'g') : '',
     ].join('');
-    return `<div class="card sprint">${head}${banner}${asks}${n ? `<div class="tasks">${s.tasks.map((t, i) => taskRow(p, s, t, i)).join('')}</div>` : ''}${chat}<div class="row wrapf">${acts}</div></div>`;
+    const reply = [...s.chat.messages].reverse().find(m => m.role !== 'user');
+    const plan = s.state === 'draft' ? `<div class="card">${planning ? '<div class="working"><span class="spin"></span><b>Claude is reading the project and planning the tasks…</b></div>' : reply && (!n || reply.role === 'error') ? `<div class="bub ${reply.role}">${format(reply.text)}</div>` : `<span class="sm muted">Check the tasks below. Edit them, or ask Claude to change the plan. Nothing runs until you press Run.</span>`}
+      <form class="row sendrow" data-form="sprint-chat" data-p="${p.id}" data-s="${s.id}"><textarea class="box" id="sbox-${s.id}" rows="1" aria-label="Message to Claude about this plan" placeholder="${n ? 'Ask Claude to change the plan…' : 'Answer Claude, or describe the goal more…'}" ${planning ? 'disabled' : ''}>${esc(drafts['sbox-' + s.id] || '')}</textarea><button class="btn" ${planning ? 'disabled' : ''}>Send</button></form></div>` : '';
+    const others = sprintsOf(p).filter(x => x !== s && sprintLive(x).some(l => l.asks.length));
+    const lanes = { todo: [], working: [], need: [], done: [] };
+    s.tasks.forEach((t, i) => lanes[lane(s, t)].push(tcard(p, s, t, i)));
+    const asks = askCards(p, s, live);
+    const col = (k, title, extra = '') => `<section class="lane" aria-label="${title}"><h4>${title}<span class="cnt0">${lanes[k].length + (k === 'need' ? live.reduce((m, x) => m + x.asks.length, 0) : 0)}</span></h4>${extra}${lanes[k].join('') || (extra ? '' : '<span class="sm muted">—</span>')}</section>`;
+    return `<div class="board">
+      <div class="card sbar"><div class="row between wrapf"><div class="col grow"><b class="sname">${esc(s.name)}</b><span class="row wrapf sm muted"><span>${n ? `${done} of ${n} done` : 'No tasks yet'} ·</span>${s.branch ? `<span class="tag branch">⎇ ${esc(s.branch)}</span><span>→</span>` : '<span>goes into</span>'}<span class="tag branch">⎇ ${esc(s.target)}</span>${s.noChecks ? chip('', 'No tests found') : ''}</span></div>${chip(st[0], st[1])}</div>
+        ${n ? `<progress class="pbar" value="${done}" max="${n}" aria-label="${done} of ${n} tasks done"></progress>` : ''}${banner}<div class="row wrapf">${acts}</div></div>
+      ${others.map(x => `<div class="banner flag"><div class="grow"><b>“${esc(x.name)}” needs your OK</b></div>${btn('Open it', 'go', `data-v="board" data-p="${p.id}" data-job="${x.id}"`, 'p')}</div>`).join('')}
+      ${plan}
+      <div class="cols">${col('todo', 'To do')}${col('working', 'Working')}${col('need', 'Needs you', asks)}${col('done', 'Done')}</div></div>`;
   }
-  function viewSprints(p) {
-    const list = [...(p.sprints || [])].sort((a, b) => Number(a.state === 'merged') - Number(b.state === 'merged') || b.created - a.created);
-    const openId = route.job || (list[0] && list[0].state !== 'merged' ? list[0].id : '');
-    return `<div class="phead">${backBtn('chat', p.id)}<div class="col grow"><h2>Sprints</h2><span class="row wrapf sm muted">${esc(p.name)} ${branchTag(p)}</span></div>${btn('+ New sprint', 'sprint-new', `data-p="${p.id}"`, 'p')}${btn('Back to chat', 'go', `data-v="chat" data-p="${p.id}"`, 'g hide-m')}</div>
-      <div class="page"><div class="wrap">${list.map(s => sprintCard(p, s, s.id === openId)).join('') || `<div class="card empty"><h2>No sprints yet</h2><p class="muted">A sprint is a bigger piece of work. Claude splits your goal into tasks; each task is built, tested and reviewed in its own branch, then you merge it all at once. Quick fixes stay in the chat.</p>${btn('+ New sprint', 'sprint-new', `data-p="${p.id}"`, 'p')}</div>`}</div></div>`;
+  function drawer(p) {
+    return `<aside class="drawer" aria-label="Quick chat"><div class="dhead"><div class="col grow"><b>Quick chat</b><span class="sm muted">Small fixes right in your folder${p.branch ? ` on ⎇ ${esc(p.branch)}` : ''}. Undo anytime.</span></div>${permButton(p)}<button type="button" class="btn g" data-act="drawer-close" aria-label="Close chat">✕</button></div>
+      <div class="msgs" id="msgs">${p.talk.messages.length ? bubbles(p.talk, p) : `<div class="empty"><h2>Quick fixes for ${esc(p.name)}</h2><p class="muted">Small requests are done right away in your folder and can be undone. For bigger work, start a sprint.</p></div>`}${liveBubble(p.id + ':talk')}</div>${composer(p.id, p)}</aside>`;
+  }
+  function viewBoard(p) {
+    const app = state.work.apps[p.id], r = ready(p).length, list = sprintsOf(p), s = pickSprint(p), u = drawerOpen ? 0 : unread(p), chatBusy = !!liveOf(p.id + ':talk');
+    const picker = list.length > 1 ? `<select class="inp pick" id="sprint-pick" data-p="${p.id}" aria-label="Sprint">${list.map(x => `<option value="${x.id}" ${x === s ? 'selected' : ''}>${x.state === 'merged' ? '✓ ' : ''}${esc(x.name.slice(0, 50))}</option>`).join('')}</select>` : '';
+    const head = `<div class="phead">${backBtn()}<div class="col grow"><h2>${esc(p.name)}</h2><span class="row sm muted">${branchTag(p)}<span class="mono hide-m ell">${esc(p.root)}</span></span></div>${picker}
+      ${btn('+ <span class="hide-m">New sprint</span>', 'sprint-new', `data-p="${p.id}" aria-label="New sprint"`, 'p')}
+      ${btn(`▶<span class="hide-m">${app?.state === 'running' ? ' App running' : ' Run app'}</span>`, 'go', `data-v="run" data-p="${p.id}" aria-label="${app?.state === 'running' ? 'App running' : 'Run app'}"`)}
+      ${p.jobs.length ? btn(`<span class="hide-m">Changes</span>${r ? ` <span class="cnt">${r}</span>` : ''}`, 'go', `data-v="changes" data-p="${p.id}" aria-label="Changes"`) : ''}
+      <button type="button" class="btn ${drawerOpen ? 'on' : ''}" data-act="drawer" aria-expanded="${drawerOpen}" aria-label="Quick chat">💬<span class="hide-m"> Chat</span>${chatBusy ? ' <span class="spin sm"></span>' : u ? ` <span class="cnt">${u}</span>` : ''}</button>
+      <button type="button" class="btn g" data-act="settings" data-p="${p.id}" aria-label="Project settings">⋯</button></div>`;
+    const body = s ? sprintBoard(p, s) : `<div class="wrap"><div class="card empty"><h2>No sprints yet</h2><p class="muted">A sprint is a bigger piece of work. Claude splits your goal into tasks; each task is built, tested and reviewed in its own branch, then you merge it all at once.</p>${btn('+ New sprint', 'sprint-new', `data-p="${p.id}"`, 'p')}<p class="sm muted">Quick fixes go in the chat: 💬 Chat, top right.</p></div></div>`;
+    return `<div class="proj"><div class="boardpane">${head}<div class="page">${body}</div></div>${drawerOpen ? drawer(p) : ''}</div>`;
+  }
+  function taskDetail(p, s, t) {
+    const order = ['build', 'checks', 'review'], at = t.state === 'verified' ? 3 : t.state === 'working' ? Math.max(0, order.indexOf(t.step)) : -1;
+    const steps = ['Build', 'Tests', 'Review', 'Done'].map((x, k) => `<li class="${k < at || (k === 3 && at === 3) ? 'ok' : k === at && t.state === 'working' ? 'now' : ''}">${x}</li>`).join('');
+    const dl = $('#dialog'); dl.innerHTML = `<form class="wide"><h2>${esc(t.title)}</h2>${taskStatus(s, t)}<ol class="stepper">${steps}</ol>${t.round > 1 && t.state !== 'verified' ? `<p class="sm muted">Try ${t.round} of 3</p>` : ''}
+      <h3>Done when</h3><p>${esc(t.acceptance)}</p>${t.issues?.length && t.state !== 'verified' ? `<h3>What to fix</h3><ul class="mdl">${t.issues.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      ${t.handoff ? `<h3>Claude's notes</h3><div class="bub assistant">${format(t.handoff)}</div>` : ''}
+      <div class="row"><span class="grow"></span>${s.state === 'draft' && t.state === 'todo' ? btn('Edit', 'task-edit', `data-p="${p.id}" data-s="${s.id}" data-t="${t.id}"`) : ''}${btn('Close', 'close-dialog', '', 'p')}</div></form>`;
+    if (!dl.open) dl.showModal();
   }
   function viewWaiting() {
     const items = waiting();
@@ -330,8 +365,8 @@
   /* ---------- render ---------- */
   function render(jump) {
     if (!state) return;
-    if (!route.v) route.v = phone() ? 'list' : state.projects.length ? 'chat' : 'main';
-    if (['chat', 'run', 'changes', 'sprints'].includes(route.v) && !P(route.p)) { route.p = state.projects[0]?.id || ''; if (!route.p) route.v = 'main'; }
+    if (!route.v) route.v = phone() ? 'list' : state.projects.length ? 'board' : 'main';
+    if (['board', 'run', 'changes'].includes(route.v) && !P(route.p)) { route.p = state.projects[0]?.id || ''; if (!route.p) route.v = 'main'; }
     const a = document.activeElement, focus = a?.id ? { id: a.id, s: a.selectionStart, e: a.selectionEnd } : null;
     const box = $('#msgs'), atBottom = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 60, oldTop = box?.scrollTop;
     const w = waiting().length;
@@ -339,22 +374,23 @@
       ${isPhone ? '' : `<button type="button" class="btn ${phoneOn ? 'on' : ''}" data-act="phone" aria-label="Phone access ${phoneOn ? 'on' : 'off'}" title="Phone access">📱<span class="wlabel">${phoneOn ? ' Phone on' : ''}</span></button>`}
       <button type="button" class="btn" data-act="go" data-v="waiting">📥 <span class="wlabel">Waiting on you</span>${w ? ` <span class="cnt">${w}</span>` : ''}</button>
       <span class="dot ${online ? 'run' : 'bad'}" title="${online ? 'Connected to JustCode' : 'Reconnecting…'}"></span>`;
-    const sel = route.v === 'main' ? 'main' : ['chat', 'run', 'changes', 'sprints'].includes(route.v) ? route.p : '';
+    const sel = route.v === 'main' ? 'main' : ['board', 'run', 'changes'].includes(route.v) ? route.p : '';
     $('#rail').innerHTML = `<button type="button" class="pitem ${sel === 'main' ? 'on' : ''}" data-act="go" data-v="main" aria-current="${sel === 'main'}">💬<span class="grow"><span class="nm">Main chat</span><span class="st">Sees all projects</span></span></button>
-      <div class="navg">Projects</div>${state.projects.map(p => { const [k, t] = status(p); return `<button type="button" class="pitem ${sel === p.id ? 'on' : ''}" data-act="go" data-v="chat" data-p="${p.id}" aria-current="${sel === p.id}"><span class="dot ${k}"></span><span class="grow"><span class="nm">${esc(p.name)}</span><span class="st">${esc(t)}</span></span></button>`; }).join('')}
+      <div class="navg">Projects</div>${state.projects.map(p => { const [k, t] = status(p); return `<button type="button" class="pitem ${sel === p.id ? 'on' : ''}" data-act="go" data-v="board" data-p="${p.id}" aria-current="${sel === p.id}"><span class="dot ${k}"></span><span class="grow"><span class="nm">${esc(p.name)}</span><span class="st">${esc(t)}</span></span></button>`; }).join('')}
       <button type="button" class="pitem" data-act="add-project">＋<span class="nm">Add project</span></button>
       <div class="navg">More</div><button type="button" class="pitem" data-act="go" data-v="prompts">★<span class="nm">Saved prompts</span></button>`;
     const p = P(route.p);
-    $('#main').innerHTML = route.v === 'main' ? viewMain() : route.v === 'run' && p ? viewRun(p) : route.v === 'changes' && p ? viewChanges(p, route.job) : route.v === 'sprints' && p ? viewSprints(p) : route.v === 'waiting' ? viewWaiting() : route.v === 'prompts' ? viewPrompts() : p && route.v === 'chat' ? viewChat(p) : '';
+    $('#main').innerHTML = route.v === 'main' ? viewMain() : route.v === 'run' && p ? viewRun(p) : route.v === 'changes' && p ? viewChanges(p, route.job) : route.v === 'waiting' ? viewWaiting() : route.v === 'prompts' ? viewPrompts() : p && route.v === 'board' ? viewBoard(p) : '';
+    if (p && route.v === 'board' && drawerOpen) markSeen(p);
     document.body.classList.toggle('in-view', route.v !== 'list');
     const nb = $('#msgs'); if (nb) nb.scrollTop = jump || atBottom ? nb.scrollHeight : oldTop;
     const f = focus && document.getElementById(focus.id); if (f) { f.focus({ preventScroll: true }); try { f.setSelectionRange(focus.s, focus.e); } catch { /* not a text field */ } }
-    document.title = `${w ? `(${w}) ` : ''}${p && ['chat', 'run', 'changes', 'sprints'].includes(route.v) ? p.name + ' · ' : ''}JustCode`;
+    document.title = `${w ? `(${w}) ` : ''}${p && ['board', 'run', 'changes'].includes(route.v) ? p.name + ' · ' : ''}JustCode`;
   }
 
   /* ---------- actions ---------- */
   const say = (scope, text, big = false) => scope === 'main' ? command('main.send', { text }) : command('talk.send', { text, big }, scope);
-  async function send(scope, text, big) { await say(scope, text, big); drafts['box-' + scope] = ''; if (scope !== 'main' && (route.v !== 'chat' || route.p !== scope)) go('chat', scope); }
+  async function send(scope, text, big) { await say(scope, text, big); drafts['box-' + scope] = ''; if (scope !== 'main' && (route.v !== 'board' || route.p !== scope || !drawerOpen)) go('chat', scope); }
   function dialog(title, fields, submit, label = 'Save', extra = '') {
     const d = $('#dialog'); d.innerHTML = `<form><h2>${esc(title)}</h2>${fields}<p class="sm" id="form-error" hidden></p><div class="row between">${extra}<span class="grow"></span><button type="button" class="btn g" data-act="close-dialog">Cancel</button><button class="btn p">${esc(label)}</button></div></form>`;
     if (!d.open) d.showModal();
@@ -425,7 +461,10 @@
     if (!b || b.disabled) return;
     const d = b.dataset, act = d.act;
     try {
-      if (act === 'go') { go(d.v, d.p || (['chat', 'run', 'changes', 'sprints'].includes(d.v) ? route.p : ''), d.job || ''); return; }
+      if (act === 'go') { go(d.v, d.p || (['chat', 'board', 'run', 'changes', 'sprints'].includes(d.v) ? route.p : ''), d.job || ''); return; }
+      if (act === 'drawer') { setDrawer(!drawerOpen); return; }
+      if (act === 'drawer-close') { setDrawer(false); return; }
+      if (act === 'task-open') { const p = P(d.p), s = p.sprints.find(x => x.id === d.s); taskDetail(p, s, s.tasks.find(x => x.id === d.t)); return; }
       if (act === 'slash-pick') { slashPick(d.name); return; }
       if (act === 'split') { showSplit(d.url); if (route.v === 'run') go('chat', route.p); return; }
       if (act === 'split-close') { showSplit(''); return; }
@@ -487,7 +526,7 @@
       if (JSON.stringify(next && [next.scope, next.q]) !== JSON.stringify(slash && [slash.scope, slash.q])) { slash = next; drafts[e.target.id] = e.target.value; render(); }
     }
     if (e.target.id) drafts[e.target.id] = e.target.value; if (e.target.id === 'add-q') openAdd(); if (e.target.matches('textarea.box')) { e.target.style.height = 'auto'; e.target.style.height = Math.min(200, e.target.scrollHeight) + 'px'; } });
-  document.addEventListener('change', e => { if (e.target.id) drafts[e.target.id] = e.target.value; });
+  document.addEventListener('change', e => { if (e.target.id === 'sprint-pick') { go('board', e.target.dataset.p, e.target.value); return; } if (e.target.id) drafts[e.target.id] = e.target.value; });
   document.addEventListener('keydown', e => {
     if (slash && e.target.matches?.('textarea.box')) {
       const n = slash.items?.length || 0;
@@ -495,6 +534,7 @@
       if ((e.key === 'Enter' || e.key === 'Tab') && n) { e.preventDefault(); slashPick(slash.items[slash.idx].name); return; }
       if (e.key === 'Escape') { e.preventDefault(); slash = null; render(); return; }
     }
+    if (e.key === 'Escape' && drawerOpen && !menu && !$('#dialog').open && route.v === 'board') { setDrawer(false); return; }
     if (e.key === 'Escape' && menu) { const id = menu; menu = ''; render(); document.querySelector(`[data-act="perm-menu"][data-p="${id}"]`)?.focus(); return; } if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches('textarea.box')) { e.preventDefault(); e.target.form.requestSubmit(); } });
   window.addEventListener('popstate', () => { parseHash(); render(true); });
   addEventListener('resize', () => render());
