@@ -157,8 +157,13 @@
   function composer(scope, p) {
     const list = state.prompts.filter(x => !x.projectId || (p && x.projectId === p.id));
     const busy = !!liveOf(p ? p.id + ':talk' : 'main');
-    return `<div class="composer"><div class="chips">${list.map(x => `<button type="button" class="pchip" data-act="say" data-scope="${scope}" data-text="${esc(x.text)}" ${busy ? 'disabled' : ''}>★ ${esc(x.text)}</button>`).join('')}<button type="button" class="pchip" data-act="go" data-v="prompts">+ Save prompt</button></div>
-      <form class="row sendrow" data-form="send" data-scope="${scope}">${p ? slashMenu(p) : ''}<textarea class="box" id="box-${scope}" rows="1" aria-label="Message" ${p ? 'aria-autocomplete="list" aria-controls="slash"' : ''} placeholder="${p ? `Ask Claude to do something in ${esc(p.name)}… (type / for commands)` : 'Ask about any project…'}">${esc(drafts['box-' + scope] || '')}</textarea><button class="btn p" ${busy ? 'disabled' : ''}>Send</button></form></div>`;
+    const key = 'pr-' + scope, open = menu === key;
+    const pop = open ? `<div class="popover ppop" role="menu" aria-label="Saved prompts"><b class="sm">Saved prompts</b>${list.map(x => `<button type="button" class="popt" role="menuitem" data-act="say" data-scope="${scope}" data-text="${esc(x.text)}" ${busy ? 'disabled' : ''}>★<span class="grow">${esc(x.text)}</span></button>`).join('') || '<span class="sm muted">None yet.</span>'}<button type="button" class="popt" role="menuitem" data-act="go" data-v="prompts">＋<span class="grow">Save or edit prompts</span></button></div>` : '';
+    return `<div class="composer"><form class="cbox" data-form="send" data-scope="${scope}">${p ? slashMenu(p) : ''}
+      <textarea class="box" id="box-${scope}" rows="1" aria-label="Message" ${p ? 'aria-autocomplete="list" aria-controls="slash"' : ''} placeholder="${p ? `Ask Claude in ${esc(p.name)}…` : 'Ask about any project…'}">${esc(drafts['box-' + scope] || '')}</textarea>
+      <div class="ctools"><span class="popwrap">${btn(`★ Prompts${list.length ? ` <span class="cnt0">${list.length}</span>` : ''}`, 'prompts-menu', `data-key="${key}" aria-haspopup="menu" aria-expanded="${open}"`, 'cbtn')}${pop}</span>
+        <span class="grow"></span><span class="chint">${p ? '<kbd>/</kbd> commands · ' : ''}<kbd>↵</kbd> send</span>
+        <button class="sendbtn" aria-label="Send" title="Send" ${busy ? 'disabled' : ''}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div></form></div>`;
   }
   const svg = d => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
   const PERM = {
@@ -498,11 +503,12 @@
         const scope = d.scope, t = scope === 'main' ? state.main : P(scope).talk, m = t.messages.find(x => x.id === d.m), qs = block(m.text, 'ask');
         await send(scope, 'My answers:\n' + qs.map((q, i) => `${i + 1}. ${q.q} → ${(q.options || [])[picks[d.m][i]] ?? ''}`).join('\n')); return;
       }
-      if (act === 'say') { await send(d.scope, d.text); return; }
+      if (act === 'say') { menu = ''; await send(d.scope, d.text); return; }
       if (act === 'start') { await send(d.scope, 'Start. Follow the plan.', true); return; }
       if (act === 'stop') { await (d.key === 'main' ? command('main.stop') : command('talk.stop', {}, d.key.split(':')[0])); return; }
       if (act === 'allow') { await command('work.answer', { key: d.key, id: d.id, choice: d.choice }); return; }
       if (act === 'allow-always') { const pid = d.key.split(':')[0]; await command('project.permission', { mode: 'auto' }, pid); await command('work.answer', { key: d.key, id: d.id, choice: 'allow' }); toast('This chat now runs commands without asking. Change it with the shield icon.'); return; }
+      if (act === 'prompts-menu') { menu = menu === d.key ? '' : d.key; render(); document.querySelector('.ppop .popt')?.focus(); return; }
       if (act === 'perm-menu') { menu = menu === d.p ? '' : d.p; render(); document.querySelector('.popt.on')?.focus(); return; }
       if (act === 'perm') { menu = ''; await command('project.permission', { mode: d.mode }, d.p); toast(`Permissions: ${PERM[d.mode].t}`); return; }
       if (act.startsWith('sprint-') || act.startsWith('task-') || act === 'to-sprint') { await sprintAction(act, d); return; }
@@ -559,7 +565,7 @@
       if (e.key === 'Escape') { e.preventDefault(); slash = null; render(); return; }
     }
     if (e.key === 'Escape' && drawerOpen && !menu && !$('#dialog').open && route.v === 'board') { setDrawer(false); return; }
-    if (e.key === 'Escape' && menu) { const id = menu; menu = ''; render(); document.querySelector(`[data-act="perm-menu"][data-p="${id}"]`)?.focus(); return; } if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches('textarea.box')) { e.preventDefault(); e.target.form.requestSubmit(); } });
+    if (e.key === 'Escape' && menu) { const id = menu; menu = ''; render(); document.querySelector(`[data-act="perm-menu"][data-p="${id}"],[data-act="prompts-menu"][data-key="${id}"]`)?.focus(); return; } if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches('textarea.box')) { e.preventDefault(); e.target.form.requestSubmit(); } });
   window.addEventListener('popstate', () => { parseHash(); render(true); });
   addEventListener('resize', () => render());
 

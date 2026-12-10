@@ -119,3 +119,18 @@ body.with-split #rail{width:220px}
 .board.detail{max-width:1000px}.tlist{display:flex;flex-direction:column;gap:8px}.tlist .tcard{flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px}.tlist .tcard .tt{flex:1;min-width:200px}.asks{display:flex;flex-direction:column;gap:8px}
 @media (prefers-reduced-motion:reduce){.scard{transition:none}.scard:hover{transform:none}}
 .spadd{display:flex;gap:10px;align-items:center;margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-left:3px solid var(--flag);border-radius:10px;background:var(--surface)}
+/* Composer: one box, prompts in a menu, round send button */
+.composer{padding:10px 14px 14px;border-top:0;background:transparent}
+.cbox{position:relative;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:16px;background:var(--surface);box-shadow:0 1px 3px rgba(0,0,0,.05);transition:border-color .15s,box-shadow .15s}
+.cbox:focus-within{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
+.cbox textarea.box{border:0;background:transparent;border-radius:16px;padding:12px 14px 2px;min-height:44px;max-height:220px;field-sizing:content;overflow-y:auto;scrollbar-width:thin;outline:none;font:inherit;line-height:1.45}
+.cbox textarea.box::placeholder{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink2)}
+.ctools{display:flex;align-items:center;gap:8px;padding:4px 8px 8px 8px}
+.btn.cbtn{border:0;background:transparent;padding:6px 10px;font-size:13px;color:var(--ink2);border-radius:10px;min-height:32px}.btn.cbtn:hover{background:var(--surface2);color:var(--ink)}
+.chint{font-size:12px;color:var(--ink2);white-space:nowrap}.chint kbd{font:inherit;font-size:11px;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:0 5px;background:var(--surface2)}
+.sendbtn{flex:none;width:34px;height:34px;border-radius:50%;border:0;background:var(--primary);color:var(--primary-ink);display:grid;place-items:center;cursor:pointer}.sendbtn:hover{filter:brightness(1.08)}.sendbtn:disabled{opacity:.35;cursor:default}
+.sendbtn:focus-visible,.btn.cbtn:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.popover.ppop{top:auto;bottom:calc(100% + 8px);left:0;right:auto}
+.drawer .chint{display:none}@container (min-width:380px){.drawer .chint{display:inline}}.drawer{container-type:inline-size}
+@media (max-width:760px){.chint{display:none}}
+#slash .ds.mono{flex:none;white-space:nowrap}
