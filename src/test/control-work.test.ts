@@ -21,14 +21,15 @@ async function fixture() {
   return { dir, root, clean: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 // Edits a file when the prompt says "edit"; otherwise only answers.
-const prompts: string[] = [];
+const prompts: string[] = [], appends: string[] = [];
 class FakeSession extends EventEmitter implements AgentSession {
   steps = []; asks = new Map(); context = 100; open = true;
   constructor(readonly options: SessionOptions) { super(); }
   async start(prompt = '') {
-    prompts.push(prompt);
+    prompts.push(prompt); appends.push(this.options.append ?? '');
     if (!this.options.readOnly && /edit/.test(prompt)) fs.writeFileSync(path.join(this.options.cwd, 'change.txt'), prompt.slice(-40));
-    const text = /big/.test(prompt) && !/approved the plan/.test(prompt) ? 'Plan:\n```justcode-plan\n["Step one","Step two"]\n```' : 'Changed the file.';
+    const text = /make a sprint/.test(prompt) ? 'Added it.\n```justcode-sprint\n{"name":"Price tiers","goal":"Add price tiers","tasks":[{"title":"Tier table","acceptance":"table exists"},"Tier page"]}\n```'
+      : /big/.test(prompt) && !/approved the plan/.test(prompt) ? 'Plan:\n```justcode-plan\n["Step one","Step two"]\n```' : 'Changed the file.';
     setImmediate(() => this.emit('turn', { ok: true, text, sessionId: this.options.sessionId }));
   }
   close() { this.open = false; setImmediate(() => this.emit('exit')); }
@@ -317,5 +318,21 @@ test('slash commands: the / menu lists Claude Code commands without a model requ
     await cmd(s, 'talk.send', id, { text: '/clear' });
     assert.equal(p.talk.sessionId, undefined, 'next message starts a fresh conversation');
     assert.match(p.talk.messages[p.talk.messages.length - 1].text, /fresh conversation/);
+  } finally { await s.close(); f.clean(); }
+});
+
+test('asking the quick chat for a sprint adds it to the board as a draft; nothing runs or changes', async () => {
+  const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps);
+  try {
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId, p = s.store.project(id);
+    await cmd(s, 'talk.send', id, { text: 'make a sprint for price tiers' });
+    await waitFor(() => p.talk.messages.some(m => m.role !== 'user'));
+    const m = p.talk.messages.find(x => x.role === 'assistant')!;
+    assert.equal(p.sprints.length, 1); const sp = p.sprints[0];
+    assert.equal(m.sprintId, sp.id, 'the reply links to the new sprint');
+    assert.deepEqual([sp.name, sp.goal, sp.state, sp.target], ['Price tiers', 'Add price tiers', 'draft', 'main']);
+    assert.deepEqual(sp.tasks.map(t => [t.title, t.acceptance]), [['Tier table', 'table exists'], ['Tier page', 'Tier page']]);
+    assert.equal(p.jobs.length, 0, 'no files changed');
+    assert.match(appends[prompts.findIndex(x => /make a sprint/.test(x))] ?? '', /justcode-sprint/, 'the chat is told how to add a sprint');
   } finally { await s.close(); f.clean(); }
 });

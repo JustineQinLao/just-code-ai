@@ -118,3 +118,4 @@ body.with-split #rail{width:220px}
 .scp{display:flex;align-items:center;gap:8px}.scp .pbar{flex:1}.scm{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .board.detail{max-width:1000px}.tlist{display:flex;flex-direction:column;gap:8px}.tlist .tcard{flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px}.tlist .tcard .tt{flex:1;min-width:200px}.asks{display:flex;flex-direction:column;gap:8px}
 @media (prefers-reduced-motion:reduce){.scard{transition:none}.scard:hover{transform:none}}
+.spadd{display:flex;gap:10px;align-items:center;margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-left:3px solid var(--flag);border-radius:10px;background:var(--surface)}

@@ -102,7 +102,7 @@
     .replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
   const cells = l => l.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => c.trim());
   function format(text) {
-    const lines = String(text || '').replace(/```(?:justcode-(?:ask|plan)|choices)[\s\S]*?```/g, '').replace(/\r/g, '').split('\n'), out = [];
+    const lines = String(text || '').replace(/```(?:justcode-(?:ask|plan|sprint)|choices)[\s\S]*?```/g, '').replace(/\r/g, '').split('\n'), out = [];
     for (let i = 0; i < lines.length;) {
       const l = lines[i];
       if (/^\s*```/.test(l)) { const body = []; i++; while (i < lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i++]); i++; out.push(`<pre><code>${esc(body.join('\n'))}</code></pre>`); continue; }
@@ -145,8 +145,8 @@
     const scope = p ? p.id : 'main', last = lastMsg(talk);
     return talk.messages.map(m => {
       const asks = m === last && m.role === 'assistant' ? block(m.text, 'ask') : null, plan = m === last && m.role === 'assistant' && !asks ? block(m.text, 'plan') : null;
-      const job = p && m.jobId ? p.jobs.find(j => j.id === m.jobId) : null;
-      return `<div class="bub ${m.role}">${format(m.text) || (asks ? 'A few quick questions first:' : plan ? 'Here is my plan:' : '')}${asks ? askCard(m, asks, scope) : ''}${plan ? `<ol class="steps">${plan.map(s => `<li>${esc(typeof s === 'string' ? s : s.title || JSON.stringify(s))}</li>`).join('')}</ol><div class="line">${p ? btn('Make it a sprint', 'to-sprint', `data-p="${p.id}"`, 'p') : ''}${btn(p ? 'Do it now as one job' : 'Start', 'start', `data-scope="${scope}"`, p ? 'g' : 'p')}<span class="meta">${p ? 'A sprint builds, tests and reviews each step, then you merge.' : ''}</span></div>` : ''}${job ? jobLine(p, job) : ''}</div>`;
+      const job = p && m.jobId ? p.jobs.find(j => j.id === m.jobId) : null, sp = p && m.sprintId ? (p.sprints || []).find(x => x.id === m.sprintId) : null;
+      return `<div class="bub ${m.role}">${format(m.text) || (asks ? 'A few quick questions first:' : plan ? 'Here is my plan:' : '')}${asks ? askCard(m, asks, scope) : ''}${plan ? `<ol class="steps">${plan.map(s => `<li>${esc(typeof s === 'string' ? s : s.title || JSON.stringify(s))}</li>`).join('')}</ol><div class="line">${p ? btn('Make it a sprint', 'to-sprint', `data-p="${p.id}"`, 'p') : ''}${btn(p ? 'Do it now as one job' : 'Start', 'start', `data-scope="${scope}"`, p ? 'g' : 'p')}<span class="meta">${p ? 'A sprint builds, tests and reviews each step, then you merge.' : ''}</span></div>` : ''}${job ? jobLine(p, job) : ''}${sp ? `<div class="spadd"><div class="col grow"><b>${esc(sp.name)}</b><span class="sm muted">Added to the sprint board · ${sp.tasks.length} task${sp.tasks.length === 1 ? '' : 's'} · ${esc(sprintStatus(sp)[1])}</span></div>${btn('Open sprint', 'go', `data-v="board" data-p="${p.id}" data-job="${sp.id}"`, 'p sm')}</div>` : m.sprintId ? '<div class="meta">Sprint removed from the board.</div>' : ''}</div>`;
     }).join('');
   }
   function liveBubble(key) {

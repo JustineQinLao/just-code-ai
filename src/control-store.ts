@@ -33,7 +33,7 @@ export interface ControlNote {
   source?: string; revision: number; updated: number;
   history: { body: string; title: string; at: number }[];
 }
-export interface TalkMessage { id: string; role: 'user' | 'assistant' | 'error'; text: string; at: number; jobId?: string }
+export interface TalkMessage { id: string; role: 'user' | 'assistant' | 'error'; text: string; at: number; jobId?: string; sprintId?: string }
 export interface Talk { sessionId?: string; contextTokens?: number; messages: TalkMessage[] }
 export interface Job {
   id: string; request: string; big: boolean; state: 'working' | 'ready' | 'applied' | 'undone';
@@ -179,4 +179,25 @@ export function contextFor(p: ControlProject, s: ControlSprint): string {
   const body = [stableContext(p, s), progressContext(s)].join('\n\n');
   if (body.length > 48000) throw new Error('Required sprint context exceeds 48,000 characters. Narrow the plan or archive irrelevant notes; no constraints were dropped.');
   return body;
+}
+
+// Tasks from a ```justcode-plan block: strings or {title, acceptance}, run in order.
+export function planFromText(text: string): ControlTask[] | undefined {
+  let rows: unknown; try { rows = JSON.parse(/```justcode-plan\s*([\s\S]*?)```/.exec(text)?.[1] ?? 'null'); } catch { return undefined; }
+  return tasksFrom(rows);
+}
+function tasksFrom(rows: unknown): ControlTask[] | undefined {
+  if (!Array.isArray(rows)) return undefined;
+  const tasks: ControlTask[] = rows.slice(0, 100).map((r: any) => typeof r === 'string' ? { title: r, acceptance: r } : { title: r?.title, acceptance: r?.acceptance || r?.title })
+    .filter(r => typeof r.title === 'string' && r.title.trim())
+    .map(r => ({ id: uid(), title: String(r.title).trim().slice(0, 300), acceptance: String(r.acceptance).trim().slice(0, 4000), dependsOn: [], state: 'todo' as const }));
+  tasks.forEach((t, i) => { if (i) t.dependsOn = [tasks[i - 1].id]; });
+  return tasks.length ? tasks : undefined;
+}
+// A sprint the quick chat proposes: ```justcode-sprint {"name","goal","tasks":[...]}.
+export function sprintFromText(text: string): { name: string; goal: string; tasks: ControlTask[] } | undefined {
+  let v: any; try { v = JSON.parse(/```justcode-sprint\s*([\s\S]*?)```/.exec(text)?.[1] ?? 'null'); } catch { return undefined; }
+  const tasks = tasksFrom(v?.tasks); if (!tasks) return undefined;
+  const goal = String(v.goal || v.name || tasks[0].title).trim().slice(0, 4000), name = String(v.name || goal.split('\n')[0]).trim().slice(0, 60);
+  return { name, goal, tasks };
 }

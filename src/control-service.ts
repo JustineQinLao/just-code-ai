@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { ControlStore, ControlProject, ControlSprint, ControlTask, ControlNote, textField, uid, validateTasks, contextFor, stableContext } from './control-store';
+import { ControlStore, ControlProject, ControlSprint, ControlTask, ControlNote, textField, uid, validateTasks, contextFor, stableContext, planFromText } from './control-store';
 import { ControlRuntime, RuntimeDeps } from './control-runtime';
 import { ControlWork, onPath } from './control-work';
 import { runPlans, RunPlan } from './control-run';
@@ -296,15 +296,4 @@ export class ControlService {
     throw new Error('Unknown command.');
   }
   async close() { this.work.close(); await this.runtime.close(); }
-}
-
-// Tasks from a ```justcode-plan block: strings or {title, acceptance}, run in order.
-export function planFromText(text: string): ControlTask[] | undefined {
-  let rows: unknown; try { rows = JSON.parse(/```justcode-plan\s*([\s\S]*?)```/.exec(text)?.[1] ?? 'null'); } catch { return undefined; }
-  if (!Array.isArray(rows)) return undefined;
-  const tasks: ControlTask[] = rows.slice(0, 100).map((r: any) => typeof r === 'string' ? { title: r, acceptance: r } : { title: r?.title, acceptance: r?.acceptance || r?.title })
-    .filter(r => typeof r.title === 'string' && r.title.trim())
-    .map(r => ({ id: uid(), title: String(r.title).trim().slice(0, 300), acceptance: String(r.acceptance).trim().slice(0, 4000), dependsOn: [], state: 'todo' as const }));
-  tasks.forEach((t, i) => { if (i) t.dependsOn = [tasks[i - 1].id]; });
-  return tasks.length ? tasks : undefined;
 }

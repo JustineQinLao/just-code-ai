@@ -8,7 +8,7 @@ import { spawn, execFile, ChildProcess } from 'child_process';
 import { runPlans } from './control-run';
 import { Session, SessionOptions, TurnEnd, Answer } from './session';
 import { claudeBin, claudeEnv, sessionExists } from './claude';
-import { ControlStore, ControlProject, Talk, Job, uid } from './control-store';
+import { ControlStore, ControlProject, Talk, Job, uid, sprintFromText } from './control-store';
 import { controlGuard, AgentSession, RuntimeDeps } from './control-runtime';
 import { linkSettings } from './control-settings';
 import * as g from './git';
@@ -23,7 +23,8 @@ const SMALL_BIG = [
   'You are the JustCode chat for this project. The user may not be technical: answer in plain words, briefly.',
   'Decide the size of each request yourself.',
   'Small (clear, a few files): do it now, run the relevant tests if the project has them, then reply with one to three sentences on what changed.',
-  'Big or unclear: do not edit files yet. If a product decision is missing, reply with at most 3 questions as a fenced ```justcode-ask JSON array of {"q":"...","options":["suggested answer (suggested)","other answer"]}. If nothing is unclear, reply with a short plan as a fenced ```justcode-plan JSON array of step strings and wait for the user to say Start.',
+  'Big or unclear: do not edit files yet. If a product decision is missing, reply with at most 3 questions as a fenced ```justcode-ask JSON array of {"q":"...","options":["suggested answer (suggested)","other answer"]}.',
+  'When the user asks for a sprint, or the work needs several separate steps, do not edit files: read what you need, then reply with one or two sentences and one fenced ```justcode-sprint JSON object {"name":"short name","goal":"what it achieves","tasks":[{"title":"...","acceptance":"how to tell it is done"}]}, tasks in order, each small enough to build and review on its own. JustCode adds it to the sprint board; it runs only when the user presses Run.',
   'Questions about the code need no edits. Never commit, switch branches, push or deploy: JustCode handles Git. Do not claim tests passed without running them.',
   'Never start, stop or restart the app, dev servers, Docker or other processes: the user does that with Run app in JustCode, from the real project folder. If the app needs running, tell them to press Run app. If its port is busy, tell them to open Run app: it names what holds the port, stops an old copy with one click, or opens the copy a background service keeps running.',
   'Quick requests are made right in the user\'s project folder; big jobs run in their own branch folder. Local settings files (.env and similar) are the user\'s real ones: use them, never edit them.',
@@ -213,12 +214,17 @@ export class ControlWork {
   private async run(p: ControlProject, text: string, big: boolean, key: string) {
     const mode = p.permission ?? 'ask', readOnly = mode === 'read';
     const append = readOnly ? `${SMALL_BIG}\nThis chat is read-only: answer and plan, never edit.` : SMALL_BIG;
-    const msg = { id: uid(), role: 'assistant' as const, text: '', at: Date.now(), jobId: undefined as string | undefined };
+    const msg = { id: uid(), role: 'assistant' as const, text: '', at: Date.now(), jobId: undefined as string | undefined, sprintId: undefined as string | undefined };
     if (!big) {
       await g.exclude(p.root, false);
       const branch = await g.currentBranch(p.root), before = await snapTree(p.root);
       const r = await this.turn(key, { cwd: p.root, talk: p.talk, model: p.model, effort: p.effort, label: p.name, readOnly, anyCommand: mode === 'auto', guard: chatGuard(p.root, p.root, readOnly), append, prompt: text, personal: true, onCommands: list => { p.commands = { at: Date.now(), list }; } });
       msg.text = r.text || 'Done.';
+      const sp = sprintFromText(msg.text);
+      if (sp) {
+        const made = this.store.createSprint(p, sp.name, sp.goal, branch, sp.goal);
+        made.tasks = sp.tasks; made.revision++; msg.sprintId = made.id;
+      }
       const after = await snapTree(p.root);
       // JustCode's own files (some projects track .justcode/) are never part of Claude's change.
       const files = after === before ? [] : (await treeFiles(p.root, before, after)).filter(f => !f.file.startsWith('.justcode/'));
