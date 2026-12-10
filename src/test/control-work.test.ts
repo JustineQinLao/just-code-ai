@@ -21,12 +21,12 @@ async function fixture() {
   return { dir, root, clean: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 // Edits a file when the prompt says "edit"; otherwise only answers.
-const prompts: string[] = [], appends: string[] = [];
+const prompts: string[] = [], appends: string[] = [], opts: SessionOptions[] = [];
 class FakeSession extends EventEmitter implements AgentSession {
   steps = []; asks = new Map(); context = 100; open = true;
   constructor(readonly options: SessionOptions) { super(); }
   async start(prompt = '') {
-    prompts.push(prompt); appends.push(this.options.append ?? '');
+    prompts.push(prompt); appends.push(this.options.append ?? ''); opts.push(this.options);
     if (!this.options.readOnly && /edit/.test(prompt)) fs.writeFileSync(path.join(this.options.cwd, 'change.txt'), prompt.slice(-40));
     const text = /make a sprint/.test(prompt) ? 'Added it.\n```justcode-sprint\n{"name":"Price tiers","goal":"Add price tiers","tasks":[{"title":"Tier table","acceptance":"table exists"},"Tier page"]}\n```'
       : /big/.test(prompt) && !/approved the plan/.test(prompt) ? 'Plan:\n```justcode-plan\n["Step one","Step two"]\n```' : 'Changed the file.';
@@ -334,5 +334,23 @@ test('asking the quick chat for a sprint adds it to the board as a draft; nothin
     assert.deepEqual(sp.tasks.map(t => [t.title, t.acceptance]), [['Tier table', 'table exists'], ['Tier page', 'Tier page']]);
     assert.equal(p.jobs.length, 0, 'no files changed');
     assert.match(appends[prompts.findIndex(x => /make a sprint/.test(x))] ?? '', /justcode-sprint/, 'the chat is told how to add a sprint');
+  } finally { await s.close(); f.clean(); }
+});
+
+test('the /jc:sprint skill ships in the project .justcode folder and loads in quick chats and the / menu', async () => {
+  const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps);
+  try {
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId, p = s.store.project(id);
+    await cmd(s, 'talk.send', id, { text: '/jc:sprint add price tiers' });
+    await waitFor(() => p.talk.messages.some(m => m.role !== 'user'));
+    const dir = path.join(p.root, '.justcode', 'center-plugin');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.claude-plugin', 'plugin.json'), 'utf8')).name, 'jc');
+    const skill = fs.readFileSync(path.join(dir, 'skills', 'sprint', 'SKILL.md'), 'utf8');
+    assert.match(skill, /^---\nname: sprint\n/); assert.match(skill, /justcode-sprint/); assert.match(skill, /\$ARGUMENTS/);
+    const chat = opts.filter(o => o.cwd === p.root && o.label === p.name).pop()!;
+    assert.deepEqual(chat.plugins, [dir], 'quick chat loads the skill');
+    p.commands = undefined; await cmd(s, 'talk.commands', id);
+    assert.deepEqual(opts[opts.length - 1].plugins, [dir], 'the / menu lists it');
+    assert.equal(await g.git(f.root, ['status', '--porcelain']), '', 'nothing outside .justcode/ (which Git ignores) is added');
   } finally { await s.close(); f.clean(); }
 });

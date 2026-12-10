@@ -11,6 +11,7 @@ import { claudeBin, claudeEnv, sessionExists } from './claude';
 import { ControlStore, ControlProject, Talk, Job, uid, sprintFromText } from './control-store';
 import { controlGuard, AgentSession, RuntimeDeps } from './control-runtime';
 import { linkSettings } from './control-settings';
+import { ensureCenterPlugin } from './control-skill';
 import * as g from './git';
 import * as C from './checks';
 
@@ -140,7 +141,7 @@ export class ControlWork {
   stop(key: string) { this.live.get(key)?.kill(); }
 
   // One Claude turn; the session is resumed next time while its context stays small.
-  private turn(key: string, o: { cwd: string; talk: Talk; prompt: string; model: string; effort: string; label: string; readOnly: boolean; anyCommand?: boolean; guard: SessionOptions['guard']; addDirs?: string[]; append: string; personal?: boolean; onCommands?: (list: { name: string; description: string; argumentHint?: string }[]) => void }): Promise<TurnEnd> {
+  private turn(key: string, o: { cwd: string; talk: Talk; prompt: string; model: string; effort: string; label: string; readOnly: boolean; anyCommand?: boolean; guard: SessionOptions['guard']; addDirs?: string[]; append: string; personal?: boolean; plugins?: string[]; onCommands?: (list: { name: string; description: string; argumentHint?: string }[]) => void }): Promise<TurnEnd> {
     if (this.closed) throw new Error('JustCode is stopping.');
     if (this.live.has(key)) throw new Error('Claude is still answering here. Wait or press Stop.');
     const bin = this.deps.bin?.() ?? claudeBin('');
@@ -154,7 +155,7 @@ export class ControlWork {
       bin, cwd: o.cwd, sessionId: o.talk.sessionId, resume: !fresh, mode: 'default', model: o.model, effort: o.effort || undefined, isolatedSettings: !o.personal, personal: o.personal,
       tools: [...(o.readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash']), ...(o.personal ? CHAT_TOOLS : [])],
       allowed: o.readOnly ? ['Read', 'Glob', 'Grep'] : o.anyCommand ? ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)'],
-      rules: () => [], env: claudeEnv(), idleMs: 60_000, label: o.label, readOnly: o.readOnly, guard: o.guard, addDirs: o.addDirs, append: o.append,
+      rules: () => [], env: claudeEnv(), idleMs: 60_000, label: o.label, readOnly: o.readOnly, guard: o.guard, addDirs: o.addDirs, append: o.append, plugins: o.plugins,
     });
     this.live.set(key, session); this.emit();
     // A fresh session gets the last few messages so a rotated chat keeps its thread; a resumed one already has it.
@@ -218,7 +219,7 @@ export class ControlWork {
     if (!big) {
       await g.exclude(p.root, false);
       const branch = await g.currentBranch(p.root), before = await snapTree(p.root);
-      const r = await this.turn(key, { cwd: p.root, talk: p.talk, model: p.model, effort: p.effort, label: p.name, readOnly, anyCommand: mode === 'auto', guard: chatGuard(p.root, p.root, readOnly), append, prompt: text, personal: true, onCommands: list => { p.commands = { at: Date.now(), list }; } });
+      const r = await this.turn(key, { cwd: p.root, talk: p.talk, model: p.model, effort: p.effort, label: p.name, readOnly, anyCommand: mode === 'auto', guard: chatGuard(p.root, p.root, readOnly), append, prompt: text, personal: true, plugins: [ensureCenterPlugin(p.root)], onCommands: list => { p.commands = { at: Date.now(), list }; } });
       msg.text = r.text || 'Done.';
       const sp = sprintFromText(msg.text);
       if (sp) {
@@ -330,11 +331,12 @@ export class ControlWork {
   // The / menu before the first message: open Claude Code in the project without a prompt, ask for its commands,
   // close it. Costs no tokens. Cached on the project; refreshed after each chat turn as well.
   async commands(p: ControlProject) {
-    if (p.commands && Date.now() - p.commands.at < 6 * 3_600_000) return p.commands.list;
+    // A list from before the /jc:sprint skill existed is refreshed once.
+    if (p.commands && Date.now() - p.commands.at < 6 * 3_600_000 && p.commands.list.some(c => c.name === 'jc:sprint')) return p.commands.list;
     const bin = this.deps.bin?.() ?? claudeBin(''); if (!bin) return [];
     const session: AgentSession = (this.deps.makeSession ?? ((x: SessionOptions) => new Session(x)))({
       bin, cwd: p.root, sessionId: uid(), resume: false, mode: 'default', model: p.model, isolatedSettings: false, personal: true,
-      tools: ['Read', 'Skill'], allowed: [], rules: () => [], env: claudeEnv(), idleMs: 30_000, label: `${p.name} commands`, readOnly: true, append: '',
+      tools: ['Read', 'Skill'], allowed: [], rules: () => [], env: claudeEnv(), idleMs: 30_000, label: `${p.name} commands`, readOnly: true, append: '', plugins: [ensureCenterPlugin(p.root)],
     });
     try {
       await session.start();
