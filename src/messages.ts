@@ -10,7 +10,7 @@ import { Runner, RunnerSettings } from './runner';
 import * as Out from './outside';
 import * as g from './git';
 import { pluginDir } from './plugin';
-import { transcript, agentLog, archivedLog, claudeBin, claudeEnv, discoverAgents, discoverSkills, savedAgents, sessionLog, slashCommands } from './claude';
+import { transcript, agentLog, archivedLog, claudeBin, claudeEnv, discoverAgents, discoverSkills, savedAgents, sessionLog, slashCommands, setupChangedSince } from './claude';
 import { Limits } from './limits';
 import { checkHealth, checkSetup, installCommand, projectSetup, SetupState, pluginInstallCommands, playwrightCommand, SUPERPOWERS_FALLBACK } from './setup';
 import * as A from './artifacts';
@@ -193,7 +193,7 @@ export async function handle(m: any, remote = false) {
       // Files first: listing skills starts Claude Code (seconds, or stuck), and @ must not wait for that.
       const files = await g.projectFiles(r.root);
       emit({ type: 'completions', files, commands: known?.list ?? [] });
-      const commands = known && Date.now() - known.at < 60_000 ? known.list
+      const commands = known && Date.now() - known.at < 60_000 && !setupChangedSince(known.at, r.root) ? known.list
         : await (b ? slashCommands({ bin: b, cwd: r.root, env: env(), personal, plugins: [pluginDir(r.root)] }) : Promise.reject()).catch(() => discoverSkills(r.root, personal));
       if (commands !== known?.list) commandCache.set(key, { at: Date.now(), list: commands });
       emit({ type: 'completions', files, commands }); return;

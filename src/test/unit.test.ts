@@ -8,7 +8,7 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 import { matches, alwaysChoice, parseRule, setBudget } from '../policy';
 import { stopsOthersContainers } from '../policy';
-import { webOptions, reviewPrompt, playwrightMcp, PLAYWRIGHT_TOOLS, agentLog, savedAgents, sessionSettings, usableCommands, sessionLog, parseVerdict, carryOver, claudeEnv, parseProposals, taskText, plannerFirst, installedPlugin, installedPlugins } from '../claude';
+import { webOptions, reviewPrompt, playwrightMcp, PLAYWRIGHT_TOOLS, agentLog, savedAgents, sessionSettings, usableCommands, sessionLog, parseVerdict, carryOver, claudeEnv, parseProposals, taskText, plannerFirst, installedPlugin, installedPlugins, setupChangedSince } from '../claude';
 import { Limits, isLimitError } from '../limits';
 import { Store, resolveWhere, splitTitle, runsApp } from '../store';
 import { projectSetup } from '../setup';
@@ -1886,4 +1886,17 @@ test('a test task\'s problems come back as fix tasks the card offers', () => {
   assert.match(step.text, /Found 1 problem: Reject duplicate email\. Fix it\?/);
   step.actions[0][1](); step.actions[1][1]();
   assert.deepEqual(posts, ['addFound', 'dismissFound']);
+});
+
+test('setupChangedSince: a newly installed plugin or skill makes a cached / list stale', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-setup-'));
+  const file = path.join(dir, 'installed_plugins.json');
+  fs.writeFileSync(file, '{}');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-root-'));
+  const later = Date.now() + 60_000;
+  assert.equal(setupChangedSince(later, root, file), false);
+  const before = fs.statSync(file).mtimeMs - 1;
+  assert.equal(setupChangedSince(before, root, file), true);
+  fs.mkdirSync(path.join(root, '.claude', 'skills'), { recursive: true });
+  assert.equal(setupChangedSince(before, root, path.join(dir, 'missing.json')), true);
 });

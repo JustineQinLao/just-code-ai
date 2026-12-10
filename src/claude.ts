@@ -234,6 +234,14 @@ export function installedPlugins(file = pluginsFile(), need?: string): Record<st
 // so the ones they need are given by path.
 export const installedPlugin = (name: string, file?: string, need?: string) => installedPlugins(file, need)[name];
 
+// True when the Claude setup that feeds the / menu changed after `at` (ms): a plugin installed or updated, or a
+// personal or project skill/command added. Cached command lists older than this are stale.
+export function setupChangedSince(at: number, root?: string, file = pluginsFile()): boolean {
+  const home = process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude');
+  const paths = [file, path.join(home, 'skills'), path.join(home, 'commands'), ...(root ? [path.join(root, '.claude', 'skills'), path.join(root, '.claude', 'commands')] : [])];
+  return paths.some(f => { try { return fs.statSync(f).mtimeMs > at; } catch { return false; } });
+}
+
 export const sessionSize = (cwd: string, id: string) => { try { return fs.statSync(transcript(cwd, id)).size; } catch { return 0; } };
 
 export interface LogStep { kind: 'user' | 'say' | 'tool' | 'result' | 'error' | 'info'; text: string; time?: string }
