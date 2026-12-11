@@ -439,7 +439,8 @@
     <li><b>Build.</b> Each task is built in its own copy of the project (a separate branch folder), so your folder is untouched.</li>
     <li><b>Test and review.</b> JustCode runs the project's tests if it has any, then a second Claude reviews the change. If it does not pass, Claude tries again, up to 3 times.</li>
     <li><b>Needs you.</b> If a permission or question comes up, or 3 tries do not pass, the sprint waits here and tells you why and what to do.</li>
-    <li><b>Merge.</b> When every task is done you see all changes, then Merge adds them to your branch. Until then nothing in your project changes.</li></ol></details>`;
+    <li><b>Merge.</b> When every task is done you see all changes, then Merge adds them to your branch. Until then nothing in your project changes.</li>
+    <li><b>Several projects.</b> Each project runs one sprint at a time; sprints in different projects run at the same time. Chats are per project too.</li></ol></details>`;
   // The sprint's story so far: tries, failures, your choices.
   function timeline(s) {
     const ev = (state.events || []).filter(e => e.sprintId === s.id).slice(-30).reverse();
@@ -450,7 +451,7 @@
   }
   function sprintDetail(p, s) {
     const done = s.tasks.filter(t => t.state === 'verified').length, n = s.tasks.length, live = sprintLive(s), planning = live.some(x => x.id.endsWith(':chat'));
-    const busy = state.projects.flatMap(q => q.sprints || []).find(x => x.state === 'running' && x.id !== s.id);
+    const busy = (p.sprints || []).find(x => x.state === 'running' && x.id !== s.id);
     let st = { draft: n ? ['flag', 'Plan ready'] : planning ? ['pend', 'Planning…'] : ['flag', 'Needs a plan'], queued: ['pend', busy ? 'Waiting its turn' : 'Starting…'], running: ['pend', 'Running'], paused: stopped(s) ? ['bad', 'Stopped'] : ['flag', 'Paused'], blocked: ['bad', 'Stopped'], ready: ['ok', 'Ready to merge'], merged: ['ok', 'Merged'] }[s.state];
     if (s.tasks.some(t => t.stuck) && !['running', 'queued'].includes(s.state)) st = ['bad', 'Needs you'];
     const stuckT = s.tasks.find(t => t.stuck) && !['running', 'queued'].includes(s.state) ? s.tasks.find(t => t.stuck) : null;
@@ -458,7 +459,7 @@
       : s.state === 'merged' ? `<div class="banner ok"><div class="grow"><b>Merged into ⎇ ${esc(s.target)}</b></div></div>`
       : stuckT ? stuckPanel(p, s, stuckT)
       : stopped(s) ? `<div class="banner bad"><div class="grow"><b>The sprint stopped</b><span class="sm">${esc(s.error || '')}</span></div></div>`
-      : s.state === 'queued' && busy ? `<div class="banner flag"><div class="grow"><b>Waits for “${esc(busy.name)}”</b><span class="sm">One sprint runs at a time. This one starts when that one finishes or pauses.</span></div></div>`
+      : s.state === 'queued' && busy ? `<div class="banner flag"><div class="grow"><b>Waits for “${esc(busy.name)}”</b><span class="sm">One sprint runs at a time in each project. This one starts when that one finishes or pauses. Sprints in other projects run alongside.</span></div></div>`
       : s.state === 'running' && s.phase ? `<div class="sm muted">${esc(s.phase)}</div>` : '';
     const acts = [
       s.state === 'draft' && n ? btn('▶ Run sprint', 'sprint-run', `data-p="${p.id}" data-s="${s.id}"`, 'p') : '',
@@ -485,7 +486,7 @@
   }
   // One line on where a sprint stands, for its card.
   function sprintStatus(s) {
-    const n = s.tasks.length, live = sprintLive(s), at = s.tasks.findIndex(t => t.state === 'working'), busy = state.projects.flatMap(q => q.sprints || []).find(x => x.state === 'running' && x.id !== s.id);
+    const n = s.tasks.length, live = sprintLive(s), at = s.tasks.findIndex(t => t.state === 'working'), busy = (state.projects.find(q => (q.sprints || []).includes(s))?.sprints || []).find(x => x.state === 'running' && x.id !== s.id);
     if (live.some(x => x.asks.length)) return ['flag', 'Needs your OK'];
     if (s.state === 'draft') return live.some(x => x.id.endsWith(':chat')) ? ['pend', 'Claude is planning…'] : n ? ['flag', 'Plan ready · press Run'] : ['flag', 'Needs a plan'];
     if (s.state === 'queued') return ['pend', busy ? `Waits for “${busy.name.slice(0, 30)}”` : 'Starting…'];

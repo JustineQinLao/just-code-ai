@@ -82,8 +82,10 @@ const READ_ONLY_SHELL = ['git status', 'git diff', 'git log', 'git show', 'ls', 
 export class ControlRuntime {
   readonly live = new Map<string, AgentSession>();
   private controllers = new Map<string, AbortController>();
-  private owners = new Set<string>();
-  private working?: string;
+  // One running sprint per project (keyed by project id). Sprints in different projects run side by side, each in its
+  // own worktree; sprints in one project take turns. The slot is per project, not per sprint: a paused sprint keeps it
+  // until its execute() has unwound, so resuming it then cannot start a second run in the same worktree.
+  private working = new Map<string, string>();
   private closed = false;
   constructor(readonly store: ControlStore, private deps: RuntimeDeps = {}) {}
   private hasSession(cwd: string, id: string) { return (this.deps.sessionExists ?? sessionExists)(cwd, id); }
@@ -184,7 +186,7 @@ export class ControlRuntime {
     if (s.state === 'merged' || s.state === 'running' || s.state === 'ready') throw new Error('This sprint cannot be queued in its current state.');
     this.allowed(p);
     s.state = 'queued'; s.error = undefined;
-    this.store.event(p, 'Sprint queued for sequential execution', s); this.pump();
+    this.store.event(p, 'Sprint queued', s); this.pump();
   }
   pause(p: ControlProject, s: ControlSprint) {
     if (s.state === 'merged') throw new Error('A merged sprint cannot be paused.');
@@ -193,14 +195,15 @@ export class ControlRuntime {
     this.store.event(p, 'Paused by you; work and checkpoints preserved', s);
   }
   private pump() {
-    if (this.closed || this.working) return;
+    if (this.closed) return;
     for (const p of this.store.data.projects) {
+      if (this.working.has(p.id)) continue;
       const s = p.sprints.find(x => x.state === 'queued'); if (!s) continue;
-      this.working = s.id;
+      this.working.set(p.id, s.id);
       void this.execute(p, s).catch(e => {
-        if (!this.controllers.get(s.id)?.signal.aborted && s.state !== 'paused') { s.state = 'blocked'; s.error = String(e.message); this.store.event(p, s.error, s); }
-      }).finally(() => { this.working = undefined; this.controllers.delete(s.id); this.pump(); });
-      return;
+        // Paused, or paused and queued again before this run had unwound: not a failure (the finally starts it again).
+        if (!this.controllers.get(s.id)?.signal.aborted && s.state !== 'paused' && s.state !== 'queued') { s.state = 'blocked'; s.error = String(e.message); this.store.event(p, s.error, s); }
+      }).finally(() => { this.working.delete(p.id); this.controllers.delete(s.id); this.pump(); });
     }
   }
   // The user's choice for a task that three tries did not get through. Every choice except stop resumes the sprint.
@@ -226,7 +229,7 @@ export class ControlRuntime {
     this.queue(p, s);
   }
   // Claude or the runner is still doing something in this sprint (also right after Pause, while it stops).
-  busy(s: ControlSprint) { return this.working === s.id || [...this.live.keys()].some(k => k.startsWith(s.id + ':')); }
+  busy(s: ControlSprint) { return [...this.working.values()].includes(s.id) || [...this.live.keys()].some(k => k.startsWith(s.id + ':')); }
   private ensureRunning(s: ControlSprint) { if (s.state !== 'running' || this.closed) throw new Error('Sprint paused.'); }
   private async checkpoint(p: ControlProject, s: ControlSprint, title: string) {
     this.ensureRunning(s);

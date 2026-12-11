@@ -557,3 +557,24 @@ test('suggested commit messages keep only changed files, each once; files left o
   assert.deepEqual(parseSuggestion('[{"message":"All","files":["a.ts"]}]', files), [{ message: 'All', files: ['a.ts', 'b.ts', 'docs/x.md'] }]);
   assert.deepEqual(parseSuggestion('sorry, no', files), []);
 });
+
+test('sprints in different projects run at the same time; sprints in one project take turns', async () => {
+  const a = await fixture(), b = await fixture(), service = new ControlService(path.join(a.dir, 'state'), { bin: () => '/fake/claude', makeSession: o => new FakeSession(o, true) });
+  try {
+    const pa = await project(service, a.root), pb = await project(service, b.root);
+    const mk = (p: typeof pa, name: string) => { const s = service.store.createSprint(p, name, 'G', 'main', 'works'); s.tasks = [{ id: uid(), title: 'build ' + name, acceptance: 'works', dependsOn: [], state: 'todo' }]; return s; };
+    const a1 = mk(pa, 'A1'), a2 = mk(pa, 'A2'), b1 = mk(pb, 'B1');
+    for (const [p, s] of [[pa, a1], [pa, a2], [pb, b1]] as const) await send(service, 'sprint.run', p.id, s.id, {}, s.revision);
+    await waitFor(() => service.runtime.live.has(`${a1.id}:build`) && service.runtime.live.has(`${b1.id}:build`));
+    assert.equal(a1.state, 'running'); assert.equal(b1.state, 'running');
+    assert.equal(a2.state, 'queued', 'the second sprint in the same project waits its turn');
+    assert.ok(service.runtime.busy(a1) && service.runtime.busy(b1) && !service.runtime.busy(a2));
+    await send(service, 'sprint.pause', pa.id, a1.id);
+    await waitFor(() => service.runtime.live.has(`${a2.id}:build`));
+    assert.equal(a2.state, 'running', 'pausing frees the project for its next sprint'); assert.equal(b1.state, 'running');
+    // Pause and run again at once, while the old run is still stopping: it runs again, never twice at the same time.
+    await send(service, 'sprint.pause', pb.id, b1.id); await send(service, 'sprint.resume', pb.id, b1.id);
+    await waitFor(() => b1.state === 'running' && service.runtime.live.has(`${b1.id}:build`));
+    assert.equal([...service.runtime.live.keys()].filter(k => k.startsWith(b1.id + ':')).length, 1); assert.equal(b1.error, undefined);
+  } finally { await service.close(); a.clean(); b.clean(); }
+});
