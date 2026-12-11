@@ -293,9 +293,9 @@ test('chat cannot start or stop apps, containers or processes; reading and tests
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-guard-'));
   try {
     const guard = chatGuard(dir, dir, false);
-    for (const c of ['docker compose up -d', 'docker compose -f docker-compose.yml up --build', 'docker stop viajeapp-db-1', 'docker-compose down', 'podman run x', 'npm run dev', 'npm start', 'yarn dev', 'python manage.py runserver', 'pkill node', 'lsof -ti :80 | xargs kill', 'kill 1234', 'uvicorn main:app'])
+    for (const c of ['docker compose up -d', 'docker compose -f docker-compose.yml up --build', 'docker stop viajeapp-db-1', 'docker-compose down', 'podman run x', 'docker compose exec -d backend celery worker', 'docker compose run backend pytest', 'docker run -d --rm nginx', 'npm run dev', 'npm start', 'yarn dev', 'python manage.py runserver', 'pkill node', 'lsof -ti :80 | xargs kill', 'kill 1234', 'uvicorn main:app'])
       assert.match(guard('Bash', { command: c }) ?? '', /Run app/, c);
-    for (const c of ['docker ps', 'docker compose logs backend', 'npm test', 'npm run test', 'python manage.py test', 'git status --short'])
+    for (const c of ['docker ps', 'docker compose logs backend', 'npm test', 'npm run test', 'python manage.py test', 'git status --short', 'docker compose exec backend python manage.py test', 'docker compose exec -T backend pytest -q', 'docker exec aqua-rush-final-backend-1 pytest', 'docker compose run --rm backend pytest'])
       assert.equal(guard('Bash', { command: c }), undefined, c);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

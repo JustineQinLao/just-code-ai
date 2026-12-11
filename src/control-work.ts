@@ -27,7 +27,7 @@ const SMALL_BIG = [
   'What JustCode adds: a sprint board. Larger work can run as a sprint: JustCode builds each task in its own branch folder, runs the tests, has it reviewed, and the user merges it. When the user asks for a sprint, or work is big enough that separate reviewed steps would help, add one by replying with one fenced ```justcode-sprint JSON object {"name":"short name","goal":"what it achieves","tasks":[{"title":"...","acceptance":"how to tell it is done"}]} (tasks in order, each small enough to build and review on its own). It appears on the board and runs only when the user presses Run. Do not state the number of tasks in your words: the board card shows it.',
   'When the natural next step is bigger work, such as running a skill like /product-skills:analysis-to-plan and building what it plans, offer it as a sprint whose task titles name that skill and its arguments, so each task runs the skill.',
   'Changes you make here land directly in the project folder on its current branch; JustCode can undo them. Do not commit, push or switch branches: JustCode handles Git.',
-  'Do not start, stop or restart the app, dev servers, Docker or other long-running processes: the user does that with Run app in JustCode. If the app needs running, tell them to press Run app.',
+  'Do not start, stop or restart the app, dev servers, Docker or other long-running processes: the user does that with Run app in JustCode. If the app needs running, tell them to press Run app. One-off commands in its running containers are fine, for example tests: `docker compose exec <service> <test command>`.',
   'Local settings files (.env and similar) are the user\'s real ones: use them, do not edit them unless asked.',
 ].join('\n');
 
