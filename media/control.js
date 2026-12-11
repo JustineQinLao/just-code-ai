@@ -39,6 +39,7 @@
     const live = liveOf(p.id + ':talk'), app = state.work.apps[p.id];
     if (live?.asks.length) return ['need', 'Claude needs your OK'];
     if (live) return ['busy', 'Claude is working…'];
+    if (bgOf(p.id + ':talk')) return ['busy', 'Running in the background…'];
     if (!p.available) return ['bad', 'Folder not found'];
     const r = ready(p).length, pend = pendingBlock(p.talk), last = lastMsg(p.talk);
     if (pend) return ['need', pend === 'ask' ? 'Question for you' : 'Plan ready: press Start'];
@@ -151,8 +152,16 @@
       return `<div class="bub ${m.role}">${m.images ? `<span class="imgtag">${svg('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>')} ${m.images} image${m.images === 1 ? '' : 's'}</span>` : ''}${format(m.text) || (asks ? 'A few quick questions first:' : plan ? 'Here is my plan:' : '')}${asks ? askCard(m, asks, scope) : ''}${plan ? `<ol class="steps">${plan.map(s => `<li>${esc(typeof s === 'string' ? s : s.title || JSON.stringify(s))}</li>`).join('')}</ol><div class="line">${p ? btn('Make it a sprint', 'to-sprint', `data-p="${p.id}"`, 'p') : ''}${btn(p ? 'Do it now as one job' : 'Start', 'start', `data-scope="${scope}"`, p ? 'g' : 'p')}<span class="meta">${p ? 'A sprint builds, tests and reviews each step, then you merge.' : ''}</span></div>` : ''}${job ? jobLine(p, job) : ''}${sp ? `<div class="spadd"><div class="col grow"><b>${esc(sp.name)}</b><span class="sm muted">Added to the sprint board · ${sp.tasks.length} task${sp.tasks.length === 1 ? '' : 's'} · ${esc(sprintStatus(sp)[1])}</span></div>${btn('Open sprint', 'go', `data-v="board" data-p="${p.id}" data-job="${sp.id}"`, 'p sm')}</div>` : m.sprintId ? '<div class="meta">Sprint removed from the board.</div>' : ''}</div>`;
     }).join('');
   }
+  // Background work Claude started (a test run, an agent) that outlives its reply.
+  const bgOf = key => (state.work.background || []).find(x => x.id === key);
+  function bgBubble(key) {
+    const x = bgOf(key); if (!x) return '';
+    const ago = t => { const m = Math.max(0, Math.round((Date.now() - t) / 60000)); return m < 1 ? 'just now' : `${m} min`; };
+    const rows = x.tasks.length ? x.tasks.map(t => `<div class="meta">${esc(t.description || t.name)} · ${ago(t.started)}</div>`).join('') : '';
+    return `<div class="bub assistant"><div class="working"><span class="spin"></span><div class="grow">Still running in the background. Claude will post the result here when it finishes.${rows}</div></div><div class="line">${btn('Stop', 'stop', `data-key="${key}"`)}</div></div>`;
+  }
   function liveBubble(key) {
-    const x = liveOf(key); if (!x) return '';
+    const x = liveOf(key); if (!x) return bgBubble(key);
     const asks = x.asks.map(a => a.kind === 'question' && a.questions?.length ? questionCard(x.id, a) : `<div class="qcard"><b>${a.kind === 'question' ? 'Claude asks' : `Claude wants to use ${esc(String(a.tool || 'a tool').replace(/^mcp__(?:claude_ai_)?([^_]+(?:_[^_]+)*?)__/, (_, s) => s.replace(/_/g, ' ') + ': '))}`}</b><span class="mono">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="line">${btn('Allow once', 'allow', `data-key="${x.id}" data-id="${a.id}" data-choice="allow"`, 'p')}${key !== 'main' && a.kind !== 'question' ? btn('Always allow in this chat', 'allow-always', `data-key="${x.id}" data-id="${a.id}"`) : ''}${btn('Deny', 'allow', `data-key="${x.id}" data-id="${a.id}" data-choice="deny"`, 'g')}</div></div>`).join('');
     return `<div class="bub assistant"><div class="working"><span class="spin"></span><div class="grow">Working on it…${x.steps.length ? `<div class="meta mono">${esc(x.steps.slice(-3).join('\n').slice(-400))}</div>` : ''}</div></div>${asks}<div class="line">${btn('Stop', 'stop', `data-key="${key}"`)}</div></div>`;
   }
@@ -174,7 +183,7 @@
     const pop = open ? `<div class="popover ppop" role="menu" aria-label="Saved prompts"><b class="sm">Saved prompts</b>${list.map(x => `<button type="button" class="popt" role="menuitem" data-act="say" data-scope="${scope}" data-text="${esc(x.text)}" ${busy ? 'disabled' : ''}>★<span class="grow">${esc(x.text)}</span></button>`).join('') || '<span class="sm muted">None yet.</span>'}<button type="button" class="popt" role="menuitem" data-act="go" data-v="prompts">＋<span class="grow">Save or edit prompts</span></button></div>` : '';
     return `<div class="composer"><form class="cbox" data-form="send" data-scope="${scope}">${p ? slashMenu(p) : ''}
       <textarea class="box" id="box-${scope}" rows="1" aria-label="Message" ${p ? 'aria-autocomplete="list" aria-controls="slash"' : ''} placeholder="${p ? `Ask Claude in ${esc(p.name)}…` : 'Ask about any project…'}">${esc(drafts['box-' + scope] || '')}</textarea>${p && shots[scope]?.length ? `<div class="shots">${shots[scope].map((i, n) => `<span class="shot">${i.url ? `<img src="${i.url}" alt="Pasted image ${n + 1}">` : '<span class="spin"></span>'}<button type="button" data-act="shot-del" data-scope="${scope}" data-n="${n}" aria-label="Remove image ${n + 1}">✕</button></span>`).join('')}</div>` : ''}
-      <div class="ctools">${p ? modelChip(p) : ''}${p ? `<label class="btn cbtn icon" title="Attach images" aria-label="Attach images">${svg('<path d="M21 12.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l9.2-9.2a3.3 3.3 0 0 1 4.7 4.7l-9.2 9.2a1.7 1.7 0 0 1-2.4-2.4l8.5-8.5"/>')}<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden data-shots="${scope}"></label>` : ''}<span class="popwrap">${btn(`★ Prompts${list.length ? ` <span class="cnt0">${list.length}</span>` : ''}`, 'prompts-menu', `data-key="${key}" aria-haspopup="menu" aria-expanded="${open}"`, 'cbtn')}${pop}</span>${p ? contextRing(p) : ''}
+      <div class="ctools">${p ? modelChip(p) : ''}${p ? `<label class="btn cbtn icon" title="Attach images" aria-label="Attach images">${svg('<path d="M21 12.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l9.2-9.2a3.3 3.3 0 0 1 4.7 4.7l-9.2 9.2a1.7 1.7 0 0 1-2.4-2.4l8.5-8.5"/>')}<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden data-shots="${scope}"></label>` : ''}${p ? agentsChip(p) : ''}<span class="popwrap">${btn(`★ Prompts${list.length ? ` <span class="cnt0">${list.length}</span>` : ''}`, 'prompts-menu', `data-key="${key}" aria-haspopup="menu" aria-expanded="${open}"`, 'cbtn')}${pop}</span>${p ? contextRing(p) : ''}
         <span class="grow"></span><span class="chint">${p ? '<kbd>/</kbd> commands · <kbd>@</kbd> files · ' : ''}<kbd>↵</kbd> send</span>
         <button class="sendbtn" aria-label="Send" title="Send" ${busy ? 'disabled' : ''}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div></form></div>`;
   }
@@ -332,7 +341,7 @@
     const key = s.id + ':' + (t.step === 'review' ? 'review' : 'build'), x = (state.live || []).find(l => l.id === key);
     const steps = (x?.steps || []).filter(st => st.kind === 'tool' || st.kind === 'say').slice(-n);
     const line = st => st.kind === 'tool' ? `<li class="mono">${esc(st.text.replace(/^mcp__([^_]+)__/, '$1: ').slice(0, 140))}</li>` : `<li>${esc(st.text.replace(/\s+/g, ' ').slice(0, 200))}</li>`;
-    const waitingYou = x?.asks?.length, head = waitingYou ? 'Waiting for your OK above' : `${STEP[t.step] || 'Working'}${t.stepAt ? ` for ${ago(t.stepAt)}` : ''}${t.step === 'checks' ? ' (running the project\'s tests)' : ''}`;
+    const bg = x?.background || [], waitingYou = x?.asks?.length, head = waitingYou ? 'Waiting for your OK above' : bg.length ? `Waiting for background work: ${bg.map(b => b.description || b.name).join(', ').slice(0, 160)} (${ago(Math.min(...bg.map(b => b.started)))})` : `${STEP[t.step] || 'Working'}${t.stepAt ? ` for ${ago(t.stepAt)}` : ''}${t.step === 'checks' ? ' (running the project\'s tests)' : ''}`;
     return `<div class="act ${waitingYou ? 'wait' : ''}"><span class="sm">${waitingYou ? '⏸' : '<span class="spin"></span>'} ${head}</span>${steps.length ? `<ul class="actl">${steps.map(line).join('')}</ul>` : t.step === 'checks' ? '' : '<span class="sm muted">Starting Claude…</span>'}</div>`;
   }
   function triesList(t) {
@@ -461,6 +470,15 @@
     const pop = open ? `<div class="popover ppop mmenu" role="menu" aria-label="Chat model"><span class="sm muted">Select a model</span><div class="mlist">${list.map(m => `<button type="button" class="popt ${p.model === m.value ? 'on' : ''}" role="menuitemradio" aria-checked="${p.model === m.value}" data-act="chat-model" data-p="${p.id}" data-model="${esc(m.value)}"><span class="grow"><b>${esc(m.name)}</b><span class="sm muted">${esc(m.description)}</span></span>${p.model === m.value ? '<span class="chk">✓</span>' : ''}</button>`).join('')}</div>${eff}</div>` : '';
     const label = `${esc(name)}${p.effort && levels.length ? ` <span class="muted">${effortName(p.effort)}</span>` : ''}`;
     return `<span class="popwrap">${btn(`${label} ▾`, 'model-menu', `data-key="${key}" aria-haspopup="menu" aria-expanded="${open}" aria-label="Chat model: ${esc(name)}"`, 'cbtn')}${pop}</span>`;
+  }
+  // Agents and background tasks of the chat's session, like the agents button in Claude Code.
+  function agentsChip(p) {
+    const k = p.id + ':talk', list = (liveOf(k) || bgOf(k))?.agents || [], run = list.filter(a => a.status === 'running'), key = 'ag-' + p.id, open = menu === key;
+    if (!list.length) return '';
+    const dur = a => { const ms = a.status === 'running' ? Date.now() - a.started : a.ms; const s = Math.round((ms || 0) / 1000); return s < 60 ? `${s}s` : `${Math.round(s / 60)}m`; };
+    const kind = n => n === 'local_bash' ? 'Shell' : n === 'agent' || n === 'local_agent' ? 'Agent' : n;
+    const pop = open ? `<div class="popover ppop agpop" role="menu" aria-label="Agents"><b class="sm">Agents</b>${[...list].reverse().map(a => `<div class="agrow"><span class="agdot ${a.status === 'running' ? 'run' : a.status === 'failed' ? 'bad' : 'done'}"></span><span class="grow col"><b>${esc(a.description || kind(a.name))}</b><span class="sm muted">${esc(kind(a.name))} · ${a.status === 'running' ? 'running' : a.status} · ${dur(a)}${a.tools ? ` · ${a.tools} tool${a.tools === 1 ? '' : 's'}` : ''}${a.tokens ? ` · ${a.tokens >= 1000 ? Math.round(a.tokens / 1000) + 'k' : a.tokens} tokens` : ''}</span>${a.status === 'running' && a.last ? `<span class="sm muted mono">${esc(a.last)}</span>` : a.summary ? `<span class="sm muted">${esc(a.summary)}</span>` : ''}</span></div>`).join('')}</div>` : '';
+    return `<span class="popwrap">${btn(`<span class="agdot ${run.length ? 'run' : 'done'}"></span> ${run.length} agent${run.length === 1 ? '' : 's'}`, 'ctx-menu', `data-key="${key}" aria-haspopup="menu" aria-expanded="${open}" title="Agents and background tasks"`, 'cbtn')}${pop}</span>`;
   }
   function contextRing(p) {
     const W = windowOf(p), used = p.talk.contextTokens || 0, f = Math.min(1, used / W), C = 2 * Math.PI * 8, k = f > .85 ? 'bad' : f > .6 ? 'flag' : 'ok', busy = !!liveOf(p.id + ':talk'), key = 'ctx-' + p.id, open = menu === key;

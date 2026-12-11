@@ -17,6 +17,8 @@ export interface AgentSession {
   start(prompt?: string, images?: PromptImage[]): Promise<void>; kill(): void; close(): void; answer(a: Answer): boolean;
   listModels?(): Promise<ChatModel[]>;
   listCommands?(): Promise<{ name: string; description: string; argumentHint?: string }[]>;
+  background?(): { name: string; description: string; started: number }[];
+  agents?: Map<string, import('./session').AgentNode>;
 }
 export interface RuntimeDeps { makeSession?: (o: SessionOptions) => AgentSession; bin?: () => string | undefined; sessionExists?: typeof sessionExists }
 const samePath = (a: string, b: string) => path.resolve(a) === path.resolve(b);
@@ -86,7 +88,7 @@ export class ControlRuntime {
   constructor(readonly store: ControlStore, private deps: RuntimeDeps = {}) {}
   private hasSession(cwd: string, id: string) { return (this.deps.sessionExists ?? sessionExists)(cwd, id); }
   private emit() { this.store.events.emit('change'); }
-  view() { return [...this.live].map(([id, session]) => ({ id, steps: session.steps.slice(-40), asks: [...session.asks.values()], context: session.context })); }
+  view() { return [...this.live].map(([id, session]) => ({ id, steps: session.steps.slice(-40), asks: [...session.asks.values()], context: session.context, background: (session.background?.() ?? []).map(t => ({ name: t.name, description: t.description, started: t.started })) })); }
   answer(id: string, answer: Answer) {
     if (!this.live.get(id)?.answer(answer)) throw new Error('This question has expired or belongs to a different session.');
   }
@@ -134,7 +136,12 @@ export class ControlRuntime {
       // 30 minutes of work; time spent waiting for the user's answer does not count.
       let worked = 0; const timer = setInterval(() => { if (!session.asks.size) worked += 15_000; if (worked >= 30 * 60_000) { session.kill(); finish(new Error('Claude turn exceeded 30 minutes. Work is preserved.')); } }, 15_000);
       session.on('change', () => this.emit());
+      // A sprint step is not finished while work Claude started in the background (a test run, an agent) is still going:
+      // keep the session open and wait for the turn that reports it. Its text joins the earlier reply.
+      let partial = '';
       session.on('turn', (r: TurnEnd) => {
+        if (session.background?.().length) { if (r.text?.trim()) partial += r.text.trim() + '\n\n'; this.emit(); return; }
+        if (partial) r = { ...r, text: partial + (r.text ?? '') };
         const sid = r.sessionId ?? id; const total = r.costUsd ?? 0; const prior = s.costSeen[sid] ?? 0;
         s.costUsd += Math.max(0, total - prior); s.costSeen[sid] = Math.max(total, prior);
         if (key.endsWith(':chat')) s.chat.contextTokens = session.context;

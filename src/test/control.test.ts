@@ -497,3 +497,24 @@ test('every button on the control page reaches a handler', () => {
   const inSprint = [...body.matchAll(/act === '([a-z0-9-]+)'/g)].map(m => m[1]);
   assert.deepEqual(inSprint.filter(a => !/^(sprint-|task-|to-sprint$)/.test(a)), [], 'sprint actions that are never routed there');
 });
+
+test('a sprint build waits for background work (a test run) before its step finishes', async () => {
+  const f=await fixture(); let waited=0, closedEarly=false;
+  class BgBuild extends FakeSession {
+    bg:{name:string;description:string;started:number}[]=[];
+    background(){return this.bg;}
+    async start(prompt=''){
+      if(this.options.readOnly) return super.start(prompt);
+      await super.start(prompt); this.bg=[{name:'local_bash',description:'Run tests',started:Date.now()}];
+      setTimeout(()=>{waited++; if(!this.open) closedEarly=true; this.bg=[]; this.emit('turn',{ok:true,text:'Tests passed.',sessionId:this.options.sessionId});},150);
+    }
+  }
+  const service=new ControlService(path.join(f.dir,'state'),{bin:()=>'/fake/claude',makeSession:o=>new BgBuild(o)});
+  try {
+    const p=await project(service,f.root),s=service.store.createSprint(p,'Bg','One task','main','file exists');
+    s.tasks=[{id:'one',title:'first',acceptance:'first file',dependsOn:[],state:'todo'}];
+    await service.command({commandId:uid(),type:'sprint.approve',projectId:p.id,sprintId:s.id,revision:s.revision,payload:{budgetUsd:5}});
+    await waitFor(()=>['ready','blocked'].includes(s.state));assert.equal(s.state,'ready',s.error);
+    assert.ok(waited>=1,'the build waited for the background turn');assert.equal(closedEarly,false,'session stayed open while tests ran');
+  } finally {await service.close();f.clean();}
+});

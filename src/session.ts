@@ -288,6 +288,7 @@ export class Session {
             if (s.summary) n.summary = String(s.summary).slice(0, 300);
             if (n.status !== 'running' && !n.ms) n.ms = Date.now() - n.started;
           }
+          if (this.state === 'idle') this.armIdle();
           this.changed();
         }
         return;
@@ -468,9 +469,13 @@ export class Session {
     this.finish();
   }
 
+  // Tasks still running after Claude's turn ended (background shell commands, background agents).
+  background(): AgentNode[] { return [...this.agents.values()].filter(a => a.id !== 'main' && a.status === 'running'); }
+
   private armIdle() {
     clearTimeout(this.idle);
-    this.idle = setTimeout(() => { if (this.state === 'idle' && !this.pending.size) this.close(); }, this.o.idleMs);
+    // Background work (a test run with run_in_background, a background agent) keeps the session open: closing would kill it.
+    this.idle = setTimeout(() => { if (this.state === 'idle' && !this.pending.size && !this.background().length) this.close(); }, this.o.idleMs);
     this.idle.unref?.();
   }
 }

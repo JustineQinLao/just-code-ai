@@ -143,11 +143,18 @@ export const lastBlock = (text: string, kind: 'ask' | 'plan') => {
   try { const v = JSON.parse(m?.[1] ?? 'null'); return Array.isArray(v) ? v : undefined; } catch { return undefined; }
 };
 
+// The agents and background tasks of a session (subagents, background shell commands), newest last, for the chat's
+// agents list (like the agents button in Claude Code).
+const agentsOf = (s: AgentSession) => [...(s.agents?.values() ?? [])].filter(a => a.id !== 'main').slice(-12)
+  .map(a => ({ id: a.id, name: a.name, description: a.description.slice(0, 200), status: a.status, tools: a.tools, tokens: a.tokens, ms: a.ms, started: a.started, last: a.last, summary: a.summary }));
+
 export class ControlWork {
   readonly live = new Map<string, AgentSession>();
+  // Chats whose reply is shown but whose session stays open for background work (tests, agents) Claude started.
+  readonly bg = new Map<string, AgentSession>();
   // Chats whose reply is still being finished (tests, change list) after Claude's turn ended.
   private finishing = new Set<string>();
-  chatBusy(p: ControlProject) { const k = `${p.id}:talk`; return this.live.has(k) || this.finishing.has(k); }
+  chatBusy(p: ControlProject) { const k = `${p.id}:talk`; return this.live.has(k) || this.finishing.has(k) || this.bg.has(k); }
   readonly apps = new Map<string, AppRun>();
   readonly checks = new Map<string, AppCheck>();
   private closed = false;
@@ -155,16 +162,17 @@ export class ControlWork {
   private emit() { this.store.events.emit('change'); }
   view() {
     return {
-      live: [...this.live].map(([id, s]) => ({ id, steps: s.steps.filter(x => x.kind === 'say' || x.kind === 'tool').slice(-6).map(x => x.text), asks: [...s.asks.values()] })),
+      live: [...this.live].map(([id, s]) => ({ id, steps: s.steps.filter(x => x.kind === 'say' || x.kind === 'tool').slice(-6).map(x => x.text), asks: [...s.asks.values()], agents: agentsOf(s) })),
       apps: Object.fromEntries([...this.apps].map(([id, a]) => [id, { plan: a.plan, cmd: a.cmd, state: a.state, waiting: a.waiting, busy: a.busy, domains: a.domains, lines: a.lines.slice(-12), urls: a.urls, started: a.started, found: !!a.found }])),
       appChecks: Object.fromEntries(this.checks),
+      background: [...this.bg].map(([id, s]) => ({ id, tasks: (s.background?.() ?? []).map(t => ({ name: t.name, description: t.description, started: t.started })), agents: agentsOf(s) })),
     };
   }
   answer(key: string, a: Answer) { if (!this.live.get(key)?.answer(a)) throw new Error('This question has expired.'); }
-  stop(key: string) { this.live.get(key)?.kill(); }
+  stop(key: string) { this.live.get(key)?.kill(); this.bg.get(key)?.kill(); }
 
   // One Claude turn; the session is resumed next time while its context stays small.
-  private turn(key: string, o: { cwd: string; talk: Talk; prompt: string; model: string; effort: string; label: string; readOnly: boolean; anyCommand?: boolean; guard: SessionOptions['guard']; addDirs?: string[]; append: string; images?: PromptImage[]; personal?: boolean; plugins?: string[]; onCommands?: (list: { name: string; description: string; argumentHint?: string }[]) => void }): Promise<TurnEnd> {
+  private turn(key: string, o: { cwd: string; talk: Talk; prompt: string; model: string; effort: string; label: string; readOnly: boolean; anyCommand?: boolean; guard: SessionOptions['guard']; addDirs?: string[]; append: string; images?: PromptImage[]; personal?: boolean; plugins?: string[]; onLate?: (r: TurnEnd) => void; onCommands?: (list: { name: string; description: string; argumentHint?: string }[]) => void }): Promise<TurnEnd> {
     if (this.closed) throw new Error('JustCode is stopping.');
     if (this.live.has(key)) throw new Error('Claude is still answering here. Wait or press Stop.');
     const bin = this.deps.bin?.() ?? claudeBin('');
@@ -191,14 +199,27 @@ export class ControlWork {
       // 30 minutes of work; time spent waiting for the user's answer does not count.
       let worked = 0; const timer = setInterval(() => { if (!session.asks.size) worked += 15_000; if (worked >= 30 * 60_000) { session.kill(); finish(new Error('Claude took longer than 30 minutes, so it was stopped. Nothing was lost.')); } }, 15_000);
       session.on('change', () => this.emit());
+      // Background work still running when the turn ends: show the reply now, keep the session open until it finishes
+      // (its result arrives as a later turn), then close. Max one hour in the background.
+      let early = false, bgTimer: NodeJS.Timeout | undefined;
+      const running = () => session.background?.().length ?? 0;
       session.on('turn', (r: TurnEnd) => {
-        o.talk.sessionId = r.sessionId ?? o.talk.sessionId; o.talk.contextTokens = session.context; result = r;
+        o.talk.sessionId = r.sessionId ?? o.talk.sessionId; o.talk.contextTokens = session.context;
+        if (early) { o.onLate?.(r); this.emit(); } else result = r;
+        if (running()) {
+          if (!early) {
+            early = true; this.live.delete(key); this.bg.set(key, session);
+            bgTimer = setTimeout(() => session.kill(), 60 * 60_000); bgTimer.unref?.();
+            finish();
+          }
+          return;
+        }
         exitTimer = setTimeout(() => { session.kill(); finish(r.ok ? undefined : new Error(r.error ?? 'Claude did not finish.')); }, 6000);
         // Refresh the / menu from the same session before it closes (no model request).
         const list = o.onCommands && session.listCommands ? Promise.race([session.listCommands().then(l => o.onCommands!(l)).catch(() => undefined), new Promise(r2 => setTimeout(r2, 1500))]) : Promise.resolve();
         void list.then(() => session.close());
       });
-      session.on('exit', (e?: string) => finish(result ? (result.ok ? undefined : new Error(result.error ?? 'Claude did not finish.')) : new Error(e || 'Stopped.')));
+      session.on('exit', (e?: string) => { clearTimeout(bgTimer); if (this.bg.delete(key)) this.emit(); finish(result ? (result.ok ? undefined : new Error(result.error ?? 'Claude did not finish.')) : new Error(e || 'Stopped.')); });
       session.start(`${recent ? `Earlier in this chat:\n${recent}\n\n` : ''}${o.prompt}`, o.images).catch(e => { session.kill(); finish(e); });
     });
   }
@@ -221,9 +242,15 @@ export class ControlWork {
     return { wt, branch, tip };
   }
 
+  // A reply that arrives after background work (for example a test run) finishes.
+  private late(p: ControlProject, r: TurnEnd) {
+    if (!r.text?.trim()) return;
+    p.talk.messages.push({ id: uid(), role: r.ok ? 'assistant' : 'error', text: r.text, at: Date.now() });
+    p.talk.messages = p.talk.messages.slice(-400); this.store.save();
+  }
   async send(p: ControlProject, text: string, big: boolean, images: PromptImage[] = []) {
     const key = `${p.id}:talk`;
-    if (this.chatBusy(p)) throw new Error('Claude is still answering here. Wait or press Stop.');
+    if (this.chatBusy(p)) throw new Error(this.bg.has(key) ? 'Claude is still running something in the background (for example tests). Wait for it, or press Stop.' : 'Claude is still answering here. Wait or press Stop.');
     // /clear is JustCode's own: a new, blank chat, like /clear in Claude Code. The old one goes to the history.
     if (/^\/(clear|new)\s*$/.test(text.trim())) {
       archiveChat(p.talk, uid()); p.talk.sessionId = undefined; p.talk.contextTokens = 0;
@@ -244,7 +271,7 @@ export class ControlWork {
     if (!big) {
       await g.exclude(p.root, false);
       const branch = await g.currentBranch(p.root), before = await snapTree(p.root);
-      const r = await this.turn(key, { cwd: p.root, talk: p.talk, model: p.model, effort: p.effort, label: p.name, readOnly, anyCommand: mode === 'auto', guard: chatGuard(p.root, p.root, readOnly), append, prompt: text, images, personal: true, plugins: [ensureCenterPlugin(p.root)], onCommands: list => { p.commands = { at: Date.now(), list }; } });
+      const r = await this.turn(key, { cwd: p.root, talk: p.talk, model: p.model, effort: p.effort, label: p.name, readOnly, anyCommand: mode === 'auto', guard: chatGuard(p.root, p.root, readOnly), append, prompt: text, images, personal: true, plugins: [ensureCenterPlugin(p.root)], onLate: r => this.late(p, r), onCommands: list => { p.commands = { at: Date.now(), list }; } });
       msg.text = r.text || (/^\/compact\b/.test(text.trim()) ? 'Compacted. Claude keeps a short summary of this chat and has room again.' : 'Done.');
       const sp = sprintFromText(msg.text);
       if (sp) {

@@ -477,3 +477,30 @@ test('@ in the chat lists the project files: tracked and new, never ignored ones
     assert.deepEqual(files.sort(), ['.gitignore', 'README.md', 'src/app.ts']);
   } finally { await s.close(); f.clean(); }
 });
+
+test('background work keeps the chat session open, shows in the view, and posts its result when it finishes', async () => {
+  const f = await fixture();
+  let fake: any;
+  class BgSession extends FakeSession {
+    tasks = [{ name: 'local_bash', description: 'Run backend tests', started: Date.now() }];
+    agents = new Map([['main', { id: 'main' }], ['t1', { id: 't1', name: 'local_bash', description: 'Run backend tests', status: 'running', tools: 0, tokens: 0, ms: 0, started: Date.now() }]]) as any;
+    background() { return this.tasks; }
+    async start(_prompt = '') { fake = this; setImmediate(() => this.emit('turn', { ok: true, text: 'Tests are running in the background.', sessionId: this.options.sessionId })); }
+  }
+  const s = new ControlService(path.join(f.dir, 'state'), { ...deps, makeSession: (o: SessionOptions) => new BgSession(o) });
+  try {
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId, p = s.store.project(id);
+    await cmd(s, 'talk.send', id, { text: 'what is the test status?' });
+    await waitFor(() => p.talk.messages.some(m => m.role === 'assistant'));
+    const key = `${id}:talk`;
+    await waitFor(() => s.work.bg.has(key));
+    assert.equal(fake.open, true, 'session not closed while tests run');
+    assert.deepEqual((s.work.view() as any).background.map((b: any) => b.tasks[0].description), ['Run backend tests']);
+    assert.deepEqual((s.work.view() as any).background[0].agents.map((x: any) => [x.name, x.status]), [['local_bash', 'running']], 'the agents list shows it, not the main thread');
+    await assert.rejects(cmd(s, 'talk.send', id, { text: 'another' }), /background/);
+    fake.tasks = []; fake.emit('turn', { ok: true, text: '470 tests passed.', sessionId: fake.options.sessionId });
+    await waitFor(() => p.talk.messages.some(m => m.text === '470 tests passed.'));
+    await waitFor(() => !s.work.bg.has(key));
+    assert.equal(fake.open, false, 'closed after the background work finished');
+  } finally { await s.close(); f.clean(); }
+});
