@@ -10,7 +10,7 @@ import { uid } from '../control-store';
 import { AgentSession } from '../control-runtime';
 import { lastBlock } from '../control-work';
 import { runPlans, composePorts, projectDomains } from '../control-run';
-import { localDomains, chatGuard, linkSettings } from '../control-work';
+import { localDomains, chatGuard, linkSettings, portHolder } from '../control-work';
 import { SessionOptions, Answer } from '../session';
 import * as g from '../git';
 
@@ -183,6 +183,38 @@ test('run app names what holds a busy port; only an old copy from this project c
     await assert.rejects(cmd(s, 'app.free', id), /not from this project/);
     assert.equal(stranger.exitCode, null, 'the other program keeps running');
   } finally { old.kill('SIGKILL'); stranger.kill('SIGKILL'); await s.close(); f.clean(); fs.rmSync(other, { recursive: true, force: true }); }
+});
+
+test('run app shows an app that already runs from this project instead of starting a second copy, and can stop it', { skip: process.platform === 'win32' }, async () => {
+  const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps), other = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-other-'));
+  const script = `PORT=5393 node -e "require('http').createServer((q,r)=>r.end('ok')).listen(process.env.PORT)"`;
+  fs.writeFileSync(path.join(f.root, 'package.json'), JSON.stringify({ scripts: { dev: script } }));
+  const old = spawn(process.execPath, ['-e', "require('http').createServer((q,r)=>r.end('ok')).listen(5393)"], { cwd: f.root, stdio: 'ignore' });
+  try {
+    assert.deepEqual(runPlans(f.root)[0].parts[0].ports, [5393]);
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId;
+    for (let i = 0; i < 200 && !(await portHolder(5393, f.root)); i++) await new Promise(r => setTimeout(r, 50));
+    await cmd(s, 'app.start', id);
+    const run = s.work.apps.get(id)!;
+    assert.deepEqual([run.state, run.procs.length, run.found?.pids], ['running', 0, [old.pid]], 'found, nothing new started');
+    await waitFor(() => run.urls.some(u => u.url === 'http://localhost:5393/'));
+    assert.equal((s.snapshot() as any).work.apps[id].found, true);
+    await cmd(s, 'app.stop', id);
+    await waitFor(() => old.exitCode !== null || old.signalCode !== null);
+    await cmd(s, 'app.check', id);
+    assert.equal(s.work.apps.get(id)!.state, 'stopped', 'nothing runs any more');
+    assert.deepEqual((s.snapshot() as any).work.appChecks[id].taken, [], 'nothing in the way');
+    // A program from elsewhere on the app's port: named before Run app is pressed, never taken for the app.
+    const stranger = spawn(process.execPath, ['-e', "require('http').createServer((q,r)=>r.end('ok')).listen(5393)"], { cwd: other, stdio: 'ignore' });
+    try {
+      for (let i = 0; i < 200 && !(await portHolder(5393, f.root)); i++) await new Promise(r => setTimeout(r, 50));
+      await cmd(s, 'app.check', id);
+      assert.equal(s.work.apps.get(id)!.state, 'stopped');
+      const taken = (s.snapshot() as any).work.appChecks[id].taken;
+      assert.deepEqual(taken.map((x: any) => [x.plan, x.port]), [['local', 5393]]);
+      assert.match(taken[0].by, new RegExp(`node \\(process ${stranger.pid}\\)`));
+    } finally { stranger.kill('SIGKILL'); }
+  } finally { old.kill('SIGKILL'); await s.close(); f.clean(); fs.rmSync(other, { recursive: true, force: true }); }
 });
 
 test('permission per chat: read only never edits, allow everything lets any command run, ask keeps the short list', async () => {

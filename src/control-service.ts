@@ -56,7 +56,7 @@ export class ControlService {
   constructor(dir: string, deps: RuntimeDeps = {}) {
     this.store = new ControlStore(dir); this.store.recover(); this.runtime = new ControlRuntime(this.store, deps);
     this.work = new ControlWork(this.store, deps, dir);
-    for (const p of this.store.data.projects) if (fs.existsSync(p.root)) void this.work.prune(p).catch(() => undefined);
+    for (const p of this.store.data.projects) if (fs.existsSync(p.root)) { void this.work.prune(p).catch(() => undefined); void this.work.findRunning(p).catch(() => undefined); }
   }
   // Ways to start each project, re-read at most every 10 seconds (snapshots are frequent).
   private planCache = new Map<string, { at: number; plans: (Pick<RunPlan, 'id' | 'label'> & { cmd: string; ready: boolean; needs?: string })[] }>();
@@ -173,8 +173,9 @@ export class ControlService {
       if (c.type === 'job.restore') { await this.work.restore(p, job); this.store.save(); return; }
       if (c.type === 'job.diff') return { text: await this.work.diff(p, job) };
     }
-    if (c.type === 'app.start') { this.work.startApp(p, typeof v.plan === 'string' ? v.plan : undefined); return; }
-    if (c.type === 'app.stop') { this.work.stopApp(p.id); return; }
+    if (c.type === 'app.start') { if (!await this.work.findRunning(p)) this.work.startApp(p, typeof v.plan === 'string' ? v.plan : undefined); return; }
+    if (c.type === 'app.check') { await this.work.findRunning(p); return; }
+    if (c.type === 'app.stop') { await this.work.stopApp(p.id); return; }
     if (c.type === 'app.free') { await this.work.freeApp(p); return; }
     if (c.type === 'project.remove') {
       if (this.work.live.has(`${p.id}:talk`)) throw new Error('Wait for Claude to finish first.');

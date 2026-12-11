@@ -5,7 +5,7 @@ import * as https from 'https';
 import * as dns from 'dns';
 import * as os from 'os';
 import { spawn, execFile, ChildProcess } from 'child_process';
-import { runPlans } from './control-run';
+import { runPlans, RunPlan } from './control-run';
 import { Session, SessionOptions, TurnEnd, Answer, PromptImage } from './session';
 import { claudeBin, claudeEnv, sessionExists, setupChangedSince } from './claude';
 import { ControlStore, ControlProject, Talk, Job, uid, sprintFromText, archiveChat, effortFor } from './control-store';
@@ -46,7 +46,13 @@ export interface AppRun { plan: string; cmd: string; state: 'starting' | 'runnin
   // Ports the project says it serves on that have not given a web answer yet (shown, so a missing link is explained).
   waiting: { port: number; name: string }[]; domains?: string[]
   // After a failed start: what holds the app's port. `mine` means it runs from this project's folder (an old copy).
-  busy?: PortHolder }
+  busy?: PortHolder
+  // Set when the app was already running before Run app was pressed (started in a terminal, or before JustCode restarted):
+  // JustCode shows it and can stop it (Compose services of this project, or processes started from its folder).
+  found?: { compose?: string; pids?: number[]; containers?: string[]; stopping?: boolean } }
+// What stands in the way of starting, found before Run app is pressed: Docker not running, or a port another program holds.
+// `partial`: Compose services of this project that already run while others do not (Run app starts the rest).
+export interface AppCheck { at: number; dockerOff?: boolean; partial?: string[]; taken: { plan: string; port: number; by: string }[] }
 // `service` names a background service (launchd, systemd) that keeps the program running: stopping it is pointless,
 // the system starts it again, and the app is already there to use.
 export interface PortHolder { port: number; pid: number; cmd: string; mine: boolean; service?: string }
@@ -55,7 +61,8 @@ async function serviceOf(pid: number) {
   try { return /\/([^/\s]+\.service)\s*$/m.exec(fs.readFileSync(`/proc/${pid}/cgroup`, 'utf8'))?.[1]; } catch { return undefined; }
 }
 
-const exec = (bin: string, args: string[]) => new Promise<string>(resolve => execFile(bin, args, { timeout: 4000 }, (_e, out) => resolve(String(out ?? ''))));
+const exec = (bin: string, args: string[], cwd?: string, timeout = 4000) => new Promise<string>(resolve => execFile(bin, args, { timeout, cwd }, (_e, out) => resolve(String(out ?? ''))));
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const real = (p: string) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
 // The process listening on a port, with its command and whether it was started from inside `root`.
 export async function portHolder(port: number, root: string): Promise<PortHolder | undefined> {
@@ -67,6 +74,16 @@ export async function portHolder(port: number, root: string): Promise<PortHolder
   const r = real(root), inside = (p?: string) => !!p && (real(p) === r || real(p).startsWith(r + path.sep));
   const service = await serviceOf(pid);
   return { port, pid, cmd, mine: inside(cwd) || cmd.split(/\s+/).some(a => a.startsWith('/') && inside(a)), ...(service ? { service } : {}) };
+}
+// Who holds a port, in words: a Docker container (and the project folder it comes from), a background service, or a program.
+// `own`: one of this project's own Compose containers (part of the app, not in its way).
+async function holderName(h: PortHolder, dockerUp: boolean, root: string): Promise<{ by: string; own?: boolean }> {
+  if (dockerUp && /docker|vpnkit|com\.docker/i.test(h.cmd)) {
+    const [name, dir] = (await exec('docker', ['ps', '--filter', `publish=${h.port}`, '--format', '{{.Names}}\t{{.Label "com.docker.compose.project.working_dir"}}'], undefined, 10_000)).split('\n')[0].split('\t');
+    if (name) return { by: `Docker container ${name}${dir ? ` (from ${path.basename(dir)})` : ''}`, own: !!dir && real(dir) === real(root) };
+  }
+  const what = `${h.cmd.split(/\s+/)[0].split('/').pop()} (process ${h.pid})`;
+  return { by: h.service ? `background service ${h.service}: ${what}` : h.mine ? `a copy of this app: ${what}` : what };
 }
 // Ports a failed start complains about ("EADDRINUSE ... :4420", "port: 4420", "Bind for 0.0.0.0:80 failed: port is already allocated").
 export function busyPorts(lines: string[]) {
@@ -132,13 +149,15 @@ export class ControlWork {
   private finishing = new Set<string>();
   chatBusy(p: ControlProject) { const k = `${p.id}:talk`; return this.live.has(k) || this.finishing.has(k); }
   readonly apps = new Map<string, AppRun>();
+  readonly checks = new Map<string, AppCheck>();
   private closed = false;
   constructor(readonly store: ControlStore, private deps: RuntimeDeps = {}, private stateDir = store.dir) {}
   private emit() { this.store.events.emit('change'); }
   view() {
     return {
       live: [...this.live].map(([id, s]) => ({ id, steps: s.steps.filter(x => x.kind === 'say' || x.kind === 'tool').slice(-6).map(x => x.text), asks: [...s.asks.values()] })),
-      apps: Object.fromEntries([...this.apps].map(([id, a]) => [id, { plan: a.plan, cmd: a.cmd, state: a.state, waiting: a.waiting, busy: a.busy, domains: a.domains, lines: a.lines.slice(-12), urls: a.urls, started: a.started }])),
+      apps: Object.fromEntries([...this.apps].map(([id, a]) => [id, { plan: a.plan, cmd: a.cmd, state: a.state, waiting: a.waiting, busy: a.busy, domains: a.domains, lines: a.lines.slice(-12), urls: a.urls, started: a.started, found: !!a.found }])),
+      appChecks: Object.fromEntries(this.checks),
     };
   }
   answer(key: string, a: Answer) { if (!this.live.get(key)?.answer(a)) throw new Error('This question has expired.'); }
@@ -362,7 +381,7 @@ export class ControlWork {
     if (!plan) throw new Error('JustCode could not tell how to start this project.');
     if (plan.needs && !onPath(plan.needs)) throw new Error(`${plan.label} needs ${plan.needs}, which is not installed on this computer.`);
     const run: AppRun = { plan: plan.id, cmd: plan.parts.map(x => x.cmd).join('  +  '), state: 'starting', lines: [], urls: [], started: Date.now(), procs: [], waiting: plan.parts.flatMap(x => x.ports.map(port => ({ port, name: x.names?.[port] ?? x.label }))) };
-    this.apps.set(p.id, run);
+    this.apps.set(p.id, run); this.checks.delete(p.id);
     void localDomains(plan.domains ?? []).then(d => { run.domains = d; this.emit(); });
     const many = plan.parts.length > 1;
     const addUrl = (url: string, label: string) => { if (!run.urls.some(u => u.url === url)) run.urls.push({ label, url }); if (run.state === 'starting') run.state = 'running'; };
@@ -388,12 +407,20 @@ export class ControlWork {
         if (run.state === 'failed' && was !== 'failed') void this.findBusy(p, run, plan.parts.flatMap(x => x.ports));
       });
     }
-    // Apps that print no link (Docker, Django) still get one when their expected port gives a real web answer.
-    // A bare open port is not enough: Docker opens ports long before the app inside is ready.
+    this.watch(p, run, plan);
+  }
+  // Apps that print no link (Docker, Django) still get one when their expected port gives a real web answer.
+  // A bare open port is not enough: Docker opens ports long before the app inside is ready.
+  private watch(p: ControlProject, run: AppRun, plan: RunPlan) {
+    const many = plan.parts.length > 1;
+    const addUrl = (url: string, label: string) => { if (!run.urls.some(u => u.url === url)) run.urls.push({ label, url }); if (run.state === 'starting') run.state = 'running'; };
+    let tick = 0;
     const ports = plan.parts.flatMap(x => x.ports.map(port => ({ port, label: many || plan.parts[0].ports.length > 1 ? `${x.label === 'docker compose' ? 'Port' : x.label} ${port}` : 'On this computer' })));
     const secure = (port: number) => port === 443 || port === 8443;
     const probe = setInterval(() => {
       if (run.state === 'stopped' || run.state === 'failed') { clearInterval(probe); return; }
+      // An app found already running can also be stopped outside JustCode: notice that.
+      if (run.found && ++tick % 5 === 0) void this.stillUp(p, run).then(up => { if (!up && run.state === 'running' && !run.found?.stopping) { run.state = 'stopped'; run.lines.push('The app stopped outside JustCode.'); this.emit(); } });
       for (const x of ports) {
         const lib = secure(x.port) ? https : http;
         const req = lib.get({ host: '127.0.0.1', port: x.port, path: '/', timeout: 1500, rejectUnauthorized: false }, res => {
@@ -411,15 +438,73 @@ export class ControlWork {
     }, 2000);
     this.emit();
   }
+  private async stillUp(p: ControlProject, run: AppRun) {
+    const f = run.found!; if (f.pids) return f.pids.some(alive);
+    if (f.containers) return !!(await exec('docker', ['ps', '-q', '--no-trunc', ...f.containers.flatMap(c => ['--filter', `id=${c}`])], p.root, 10_000)).trim();
+    return !!(await exec('docker', ['compose', '-f', f.compose!, 'ps', '--status', 'running', '-q'], p.root, 10_000)).trim();
+  }
+  // Is the app already running, though JustCode did not start it in this session? Then show that one instead of
+  // starting a second copy: this project's Compose services that run, or a process from its folder on one of its ports.
+  async findRunning(p: ControlProject): Promise<boolean> {
+    const busy = () => { const cur = this.apps.get(p.id); return !!cur && (cur.state === 'running' || cur.state === 'starting' || !!cur.found?.stopping); };
+    if (busy() || !fs.existsSync(p.root)) return busy();
+    const plans = runPlans(p.root), needDocker = plans.some(x => x.needs === 'docker') && onPath('docker');
+    const dockerUp = needDocker && !!(await exec('docker', ['version', '--format', '{{.Server.Version}}'], p.root, 10_000)).trim();
+    let partial: string[] | undefined;
+    for (const plan of plans) {
+      let found: AppRun['found'];
+      if (plan.id === 'compose') {
+        const file = /-f (\S+)/.exec(plan.parts[0].cmd)?.[1], lines = (t: string) => t.split('\n').map(x => x.trim()).filter(Boolean);
+        const up = file && dockerUp ? lines(await exec('docker', ['compose', '-f', file, 'ps', '--status', 'running', '--services'], p.root, 10_000)) : [];
+        // Every service up is the app running; only some (say a mail catcher) is not: Run app then starts the rest.
+        const all = up.length ? lines(await exec('docker', ['compose', '-f', file!, 'config', '--services'], p.root, 10_000)) : [];
+        if (up.length && all.every(x => up.includes(x))) found = { compose: file! }; else if (up.length) partial = up;
+      } else if (plan.id === 'docker') {
+        const tag = /docker build -t (\S+)/.exec(plan.parts[0].cmd)?.[1];
+        const ids = tag && dockerUp ? (await exec('docker', ['ps', '-q', '--no-trunc', '--filter', `ancestor=${tag}`], p.root, 10_000)).split('\n').filter(Boolean) : [];
+        if (ids.length) found = { containers: ids };
+      } else if (plan.id === 'local') {
+        const pids = new Set<number>();
+        for (const port of plan.parts.flatMap(x => x.ports)) { const h = await portHolder(port, p.root); if (h?.mine && !h.service) pids.add(h.pid); }
+        if (pids.size) found = { pids: [...pids] };
+      }
+      if (!found) continue;
+      if (busy()) return true;
+      const run: AppRun = { plan: plan.id, cmd: plan.parts.map(x => x.cmd).join('  +  '), state: 'running', lines: ['Already running: started outside JustCode, or before JustCode restarted.'], urls: [], started: Date.now(), procs: [], waiting: plan.parts.flatMap(x => x.ports.map(port => ({ port, name: x.names?.[port] ?? x.label }))), found };
+      this.apps.set(p.id, run); this.checks.delete(p.id);
+      void localDomains(plan.domains ?? []).then(d => { run.domains = d; this.emit(); });
+      this.watch(p, run, plan); return true;
+    }
+    // Not running: note what would stop it from starting, so the page can say so before Run app is pressed.
+    const check: AppCheck = { at: Date.now(), taken: [], ...(needDocker && !dockerUp ? { dockerOff: true } : {}), ...(partial ? { partial } : {}) };
+    for (const plan of plans) for (const port of new Set(plan.parts.flatMap(x => x.ports))) {
+      const h = await portHolder(port, p.root); if (!h) continue;
+      const who = await holderName(h, dockerUp, p.root); if (!who.own) check.taken.push({ plan: plan.id, port, by: who.by });
+    }
+    if (!busy()) { this.checks.set(p.id, check); this.emit(); }
+    return busy();
+  }
   private killAll(run: AppRun) {
     for (const proc of run.procs) if (proc.pid && proc.exitCode === null) {
       const pid = proc.pid, kill = (sig: NodeJS.Signals) => { try { process.kill(process.platform === 'win32' ? pid : -pid, sig); } catch { /* gone */ } };
       kill('SIGINT'); setTimeout(() => kill('SIGTERM'), 5000).unref(); setTimeout(() => kill('SIGKILL'), 12000).unref();
     }
   }
-  stopApp(id: string) {
+  async stopApp(id: string) {
+    this.checks.delete(id);
     const run = this.apps.get(id); if (!run) return;
+    const f = run.found;
     run.state = 'stopped'; this.killAll(run); this.emit();
+    if (!f || f.stopping) return;
+    // An app found running: stop this project's Compose services, or the processes from its folder.
+    f.stopping = true;
+    try {
+      if (f.compose) await exec('docker', ['compose', '-f', f.compose, 'stop'], this.store.data.projects.find(x => x.id === id)?.root, 90_000);
+      if (f.containers?.length) await exec('docker', ['stop', ...f.containers], undefined, 90_000);
+      for (const pid of f.pids ?? []) { try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ } }
+      for (let i = 0; i < 25 && (f.pids ?? []).some(alive); i++) await new Promise(r => setTimeout(r, 200));
+      for (const pid of f.pids ?? []) if (alive(pid)) try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
+    } finally { f.stopping = false; run.lines.push('Stopped.'); this.emit(); }
   }
   // A start that failed on a busy port: name what holds it, so the page can offer to stop an old copy.
   private async findBusy(p: ControlProject, run: AppRun, expected: number[]) {
@@ -449,5 +534,6 @@ export class ControlWork {
       await g.git(p.root, ['branch', '-D', j.branch]).catch(() => ''); j.pruned = true;
     }
   }
-  close() { this.closed = true; for (const s of this.live.values()) s.kill(); for (const id of this.apps.keys()) this.stopApp(id); }
+  // Apps JustCode started stop with it; an app that was found running is left as it was.
+  close() { this.closed = true; for (const s of this.live.values()) s.kill(); for (const [id, a] of this.apps) if (!a.found) void this.stopApp(id); }
 }
