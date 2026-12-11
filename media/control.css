@@ -175,3 +175,5 @@ body.with-split #rail{width:220px}
 @media (max-width:760px){.sopt{grid-template-columns:1fr}}
 .stuckp .hintl{display:block}
 .act .spin{display:inline-block;vertical-align:-2px;width:11px;height:11px}
+
+#ask{width:min(440px,94vw)}#ask p{margin:0;color:var(--ink2);line-height:1.5}#ask ul{margin:0;padding-left:18px;color:var(--ink2);line-height:1.6}#ask .row{margin-top:8px}.btn.danger{background:var(--bad);border-color:var(--bad);color:#fff}

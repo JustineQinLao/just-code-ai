@@ -435,6 +435,8 @@ test('page scripts parse (a syntax error blanks the whole control center)', () =
   const { execFileSync } = require('child_process') as typeof import('child_process');
   const dir = path.join(__dirname, '..', '..', 'media');
   for (const f of fs.readdirSync(dir).filter((x: string) => x.endsWith('.js'))) execFileSync(process.execPath, ['--check', path.join(dir, f)]);
+  // Yes/no questions use the page's own dialog, which says what will happen; the browser's confirm box cannot.
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, 'control.js'), 'utf8'), /[^.\w]confirm\(/);
 });
 
 test('effort is clamped to what the model offers', () => {

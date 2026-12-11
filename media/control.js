@@ -594,6 +594,14 @@
     if (!d.open) d.showModal();
     d.querySelector('form').onsubmit = async e => { e.preventDefault(); const b = d.querySelector('button.p'); b.disabled = true; try { await submit(new FormData(e.target)); d.close(); } catch (err) { const x = $('#form-error'); x.hidden = false; x.textContent = err.message; b.disabled = false; } };
   }
+  // A yes/no question in JustCode's own style (the browser's confirm box names the address and explains nothing).
+  // `body` is HTML; Escape or Cancel answers no.
+  function ask(title, body, ok = 'OK', danger = false) {
+    const d = $('#ask');
+    d.innerHTML = `<form method="dialog"><h2>${esc(title)}</h2>${body}<div class="row"><span class="grow"></span><button value="no" class="btn g">Cancel</button><button value="yes" class="btn ${danger ? 'danger' : 'p'}" autofocus>${esc(ok)}</button></div></form>`;
+    d.returnValue = ''; d.showModal();
+    return new Promise(res => d.addEventListener('close', () => res(d.returnValue === 'yes'), { once: true }));
+  }
   const field = (name, label, value = '', ph = '') => `<label for="f-${name}">${label}</label><input class="inp" id="f-${name}" name="${name}" value="${esc(value)}" placeholder="${esc(ph)}" required>`;
 
   async function sprintAction(act, d, b) {
@@ -606,7 +614,7 @@
     }
     if (act === 'sprint-stuck') {
       const hb = b.closest('.stuckp')?.querySelector('textarea'), hint = (hb?.value || '').trim();
-      if (d.action === 'skip' && !confirm('Skip this task? Its changes in the sprint are undone.')) return;
+      if (d.action === 'skip' && !await ask('Skip this task?', `<p>Its changes in the sprint are undone and the sprint goes on with the next task. Your own folder is not touched.</p>`, 'Skip task', true)) return;
       await sprintCmd('sprint.stuck', p, s, { taskId: d.t, action: d.action, hint }); if (hb) drafts[hb.id] = '';
       if ($('#dialog').open) $('#dialog').close();
       toast(d.action === 'retry' ? 'Trying again: 3 more tries.' : d.action === 'accept' ? 'Accepted. The sprint goes on.' : 'Skipped. The sprint goes on.'); return;
@@ -620,8 +628,10 @@
     if (act === 'sprint-run') { await sprintCmd('sprint.run', p, s); toast('Sprint started. Tasks run one by one.'); return; }
     if (act === 'sprint-pause') { await sprintCmd('sprint.pause', p, s); return; }
     if (act === 'sprint-resume') { await sprintCmd('sprint.resume', p, s); return; }
-    if (act === 'sprint-merge') { if (!confirm(`Merge "${s.name}" into ${s.target}?`)) return; await sprintCmd('sprint.merge', p, s, { head: s.verifiedHead, target: s.verifiedTarget }); toast(`Merged into ${s.target}.`); return; }
-    if (act === 'sprint-delete') { if (!confirm(s.state === 'merged' ? 'Remove this sprint from the list? Its work stays in your branch.' : 'Delete this sprint and its branch? Your own branch is not touched.')) return; await sprintCmd('sprint.delete', p, s); go('sprints', p.id); return; }
+    if (act === 'sprint-merge') {
+      const done = s.tasks.filter(x => x.state === 'verified' && x.outcome !== 'skipped'), skipped = s.tasks.filter(x => x.outcome === 'skipped').length;
+      if (!await ask(`Merge into ${s.target}?`, `<p><b>${esc(s.name)}</b></p><ul><li>Adds ${done.length} finished task${done.length === 1 ? '' : 's'} to <span class="mono">${esc(s.target)}</span> as commits.</li>${skipped ? `<li>${skipped} skipped task${skipped === 1 ? '' : 's'} not included.</li>` : ''}<li>Your unsaved edits stay, unless they touch the same files.</li><li>Nothing is pushed.</li></ul>`, 'Merge')) return; await sprintCmd('sprint.merge', p, s, { head: s.verifiedHead, target: s.verifiedTarget }); toast(`Merged into ${s.target}.`); return; }
+    if (act === 'sprint-delete') { if (!await (s.state === 'merged' ? ask('Remove this sprint from the list?', '<p>Its work stays in your branch.</p>', 'Remove') : ask('Delete this sprint?', `<p>Its branch and the work in it are deleted. Your own branch <span class="mono">${esc(s.target)}</span> is not touched.</p>`, 'Delete sprint', true))) return; await sprintCmd('sprint.delete', p, s); go('sprints', p.id); return; }
     if (act === 'sprint-diff') {
       const r = await sprintCmd('sprint.diff', p, s), diff = r.text ? `<div class="diff">${r.text.split('\n').map(l => `<div class="${/^\+\+\+|^---|^diff |^@@/.test(l) ? 'h' : l[0] === '+' ? 'a' : l[0] === '-' ? 'd' : ''}">${esc(l) || ' '}</div>`).join('')}</div>` : '<p class="muted">No changes yet.</p>';
       const dl = $('#dialog'); dl.innerHTML = `<form class="wide"><h2>${esc(s.name)} · changes</h2>${diff}<div class="row"><span class="grow"></span>${btn('Close', 'close-dialog', '', 'p')}</div></form>`; if (!dl.open) dl.showModal(); return;
@@ -758,7 +768,7 @@
           async f => { if (none) return; const x = await command('project.cleanup', { unmerged: f.get('unmerged') === 'on' }, p.id); toast(`Removed ${x.files.length} item(s) and ${x.branches.length} branch(es).`); }, none ? 'Close' : 'Delete');
         return;
       }
-      if (act === 'remove-project') { if (!confirm('Remove this project from JustCode? Your files are not touched.')) return; await command('project.remove', {}, d.p); $('#dialog').close(); go(phone() ? 'list' : 'main'); return; }
+      if (act === 'remove-project') { if (!await ask('Remove this project from JustCode?', '<p>JustCode stops showing it. Your files and branches are not touched.</p>', 'Remove', true)) return; await command('project.remove', {}, d.p); $('#dialog').close(); go(phone() ? 'list' : 'main'); return; }
     } catch (err) { toast(err.message); }
   });
   document.addEventListener('submit', async e => {
