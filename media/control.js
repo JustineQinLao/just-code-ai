@@ -4,7 +4,12 @@
   'use strict';
   const $ = s => document.querySelector(s);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  let state, online = false, toastTimer, lastRoute = '';
+  let state, online = false, fresh = false, toastTimer, lastRoute = '';
+  // Answers on their way (sending), risky commands waiting for a second click (confirming), the first time each
+  // waiting item was seen (the server sends no time), and the Overview's inbox view.
+  const sending = {}, confirming = {}, failed = {}, seenAt = {};
+  let inboxAll = false, wantInbox = false, loaded = false;
+  const JCI = window.JCInbox;
   const openKeep = {};
   document.addEventListener('toggle', e => { const k = e.target.dataset?.keep; if (k) openKeep[k] = e.target.open; }, true);
   const drafts = {}, picks = {}, diffs = {}, appChecked = {}, checkingApp = {};
@@ -67,7 +72,50 @@
         if (sp.state === 'ready' || stopped(sp)) out.push({ kind: 'sprint', p, s: sp });
       }
     }
-    return out;
+    for (const it of out) {
+      const m = lastMsg(it.p?.talk || { messages: [] });
+      it.id = it.a ? it.a.id : it.j ? it.j.id : it.s ? `s:${it.s.id}:${it.s.state}` : `${it.kind}:${it.p?.id}:${m?.id}`;
+      if (it.kind === 'sprint') it.stopped = stopped(it.s);
+      if (!(it.id in seenAt)) seenAt[it.id] = loaded ? Date.now() : 0;
+      it.at = it.a?.at || (it.kind === 'error' && m?.at ? m.at : seenAt[it.id] || undefined);
+    }
+    return JCI.sort(out);
+  }
+  const findAsk = (key, id) => [...(state.work?.live || []), ...(state.live || [])].find(x => x.id === key)?.asks.find(a => a.id === id);
+  const askIds = () => new Set([...(state.work?.live || []), ...(state.live || [])].flatMap(x => x.asks.map(a => a.id)));
+  // The outcome of answers and confirmations, checked on every new snapshot.
+  function settle() {
+    const ids = askIds();
+    for (const id of Object.keys(sending)) {
+      const x = sending[id];
+      if (ids.has(id)) { if (x.done && Date.now() - x.at > 30_000) delete sending[id]; continue; }
+      if (!x.handled) toast(x.done ? `Sent to ${x.project}` : 'Request no longer pending');
+      delete sending[id];
+    }
+    for (const id of Object.keys(confirming)) if (!ids.has(id) || (findAskById(id)?.detail || '') !== confirming[id].detail) { delete confirming[id]; toast('This request ended before you confirmed. Nothing ran.'); }
+    for (const id of Object.keys(failed)) if (!ids.has(id)) delete failed[id];
+  }
+  const findAskById = id => [...(state.work?.live || []), ...(state.live || [])].flatMap(x => x.asks).find(a => a.id === id);
+  // One answer: the card shows Sending…, then Checking status… after 10 s without a reply. Never sent twice.
+  async function sendAnswer(id, project, fn) {
+    delete failed[id]; delete confirming[id];
+    sending[id] = { at: Date.now(), project: project || 'the project' };
+    render(); const t = setTimeout(() => render(), 10_100);
+    try { await fn(); if (sending[id]) sending[id].done = true; }
+    catch (err) {
+      if (/expired/i.test(err.message)) { if (sending[id]) sending[id].handled = true; toast('Already handled'); }
+      else { delete sending[id]; failed[id] = err.message; toast(err.message); }
+    }
+    clearTimeout(t); render();
+  }
+  const sendState = id => { const x = sending[id]; if (!x) return ''; if (x.handled) return `<div class="banner ok"><b>Already handled</b><span class="sm">This was answered somewhere else. Nothing more to do.</span></div>`; return `<span class="row sm muted sendst" role="status"><span class="spin"></span>${!x.done && Date.now() - x.at > 10_000 ? 'Checking status… No reply yet. JustCode never sends twice; this card updates on its own.' : 'Sending…'}</span>`; };
+  // Allow / Deny for one permission prompt. Risky or unclear commands need a second click on "Yes, run it".
+  function allowButtons(key, a, sp = '', showRisk = true) {
+    const id = a.id, st = sendState(id); if (st) return st;
+    const d = `${sp} data-key="${key}" data-id="${id}"`, r = a.kind === 'question' ? '' : JCI.risk(a.detail), c = confirming[id];
+    const err = failed[id] ? `<div class="banner bad"><b>Couldn't send</b><span class="sm">${esc(failed[id])} Nothing was run.</span></div>` : '';
+    if (c) return `<div class="banner ${r === 'risky' ? 'bad' : 'flag'} cfm" role="alertdialog" aria-label="Confirm command"><div class="col grow"><b>Run this exactly as shown?</b><span class="sm">${r === 'risky' ? 'This command can delete files or change your system.' : 'This command is hard to read at a glance.'} The check helps but is not a guarantee.</span></div><span class="row">${btn('Yes, run it', 'allow-yes', `${d} data-choice="allow"`, 'p')}${btn('Cancel', 'allow-cancel', `data-id="${id}"`, 'g')}</span></div>`;
+    return `${err}${r && showRisk ? `<span class="row">${chip(r === 'risky' ? 'bad' : 'pend', r === 'risky' ? 'Risky' : 'Unclear')}</span>` : ''}${btn('Allow once', sp ? 'sprint-allow' : 'allow', `${d} data-choice="allow"`, 'p')}${btn('Deny', sp ? 'sprint-allow' : 'allow', `${d} data-choice="deny"`)}`;
   }
 
   /* ---------- transport ---------- */
@@ -90,11 +138,13 @@
   const sprintCmd = (type, p, s, payload = {}) => api('/api/command', { commandId: crypto.randomUUID(), type, projectId: p.id, sprintId: s.id, revision: s.revision, payload });
 
   /* ---------- routing ---------- */
-  function go(v, p = '', job = '') { if (v === 'chat') { v = 'board'; drawerOpen = true; localStorage.setItem('jc-drawer', '1'); } if (v === 'sprints') v = 'board'; route = { v, p, job }; const h = new URLSearchParams(Object.entries(route).filter(([, x]) => x)).toString(); if (location.hash.slice(1) !== h) history.pushState(null, '', '#' + h); render(true); }
-  function parseHash() { const h = new URLSearchParams(location.hash.slice(1)); route = { v: h.get('v') || '', p: h.get('p') || '', job: h.get('job') || '' }; if (route.v === 'chat' || route.v === 'sprints') route.v = 'board'; }
+  function go(v, p = '', job = '') { if (v === 'waiting' || v === 'list') { wantInbox = v === 'waiting'; v = 'home'; } if (v === 'chat') { v = 'board'; drawerOpen = true; localStorage.setItem('jc-drawer', '1'); } if (v === 'sprints') v = 'board'; route = { v, p, job }; const h = new URLSearchParams(Object.entries(route).filter(([, x]) => x)).toString(); if (location.hash.slice(1) !== h) history.pushState(null, '', '#' + h); render(true); }
+  function parseHash() { const h = new URLSearchParams(location.hash.slice(1)); route = { v: h.get('v') || '', p: h.get('p') || '', job: h.get('job') || '' }; if (route.v === 'chat' || route.v === 'sprints') route.v = 'board'; if (route.v === 'waiting' || route.v === 'list') { wantInbox = route.v === 'waiting'; route.v = 'home'; } }
 
   /* ---------- pieces ---------- */
-  const btn = (label, act, data = '', cls = '') => `<button type="button" class="btn ${cls}" data-act="${act}" ${data}>${label}</button>`;
+  // Buttons that act on a running chat or sprint are off until fresh status has arrived (never answer a stale card).
+  const LOCK = new Set(['allow', 'allow-yes', 'sprint-allow', 'allow-always', 'q-send', 'stop', 'sprint-pause', 'approve', 'undo', 'start']);
+  const btn = (label, act, data = '', cls = '') => `<button type="button" class="btn ${cls}" data-act="${act}" ${data}${!fresh && LOCK.has(act) ? ' disabled title="Reconnecting…"' : ''}>${label}</button>`;
   const chip = (k, t) => `<span class="chip ${k}">${esc(t)}</span>`;
   // Markdown as Claude writes it: headings, lists, tables, quotes, code, links. Everything is escaped first; only
   // these tags are produced, and links must be http(s).
@@ -215,7 +265,7 @@
   }
   function liveBubble(key) {
     const x = liveOf(key); if (!x) return bgBubble(key);
-    const asks = x.asks.map(a => a.kind === 'question' && a.questions?.length ? questionCard(x.id, a) : `<div class="qcard"><b>${a.kind === 'question' ? 'Claude asks' : `Claude wants to use ${esc(String(a.tool || 'a tool').replace(/^mcp__(?:claude_ai_)?([^_]+(?:_[^_]+)*?)__/, (_, s) => s.replace(/_/g, ' ') + ': '))}`}</b><span class="mono">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="line">${btn('Allow once', 'allow', `data-key="${x.id}" data-id="${a.id}" data-choice="allow"`, 'p')}${key !== 'main' && a.kind !== 'question' ? btn('Always allow in this chat', 'allow-always', `data-key="${x.id}" data-id="${a.id}"`) : ''}${btn('Deny', 'allow', `data-key="${x.id}" data-id="${a.id}" data-choice="deny"`, 'g')}</div></div>`).join('');
+    const asks = x.asks.map(a => a.kind === 'question' && a.questions?.length ? questionCard(x.id, a) : `<div class="qcard"><b>${a.kind === 'question' ? 'Claude asks' : `Claude wants to use ${esc(String(a.tool || 'a tool').replace(/^mcp__(?:claude_ai_)?([^_]+(?:_[^_]+)*?)__/, (_, s) => s.replace(/_/g, ' ') + ': '))}`}</b><span class="mono">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="line">${allowButtons(x.id, a)}${key !== 'main' && a.kind !== 'question' && !sending[a.id] && !confirming[a.id] ? btn('Always allow in this chat', 'allow-always', `data-key="${x.id}" data-id="${a.id}"`) : ''}</div></div>`).join('');
     return `<div class="bub assistant"><div class="working"><span class="spin"></span><div class="grow">Working on it…${x.steps.length ? `<div class="meta mono">${esc(x.steps.slice(-3).join('\n').slice(-400))}</div>` : ''}</div></div>${asks}<div class="line">${btn('Stop', 'stop', `data-key="${key}"`)}</div></div>`;
   }
   // Claude's questions (AskUserQuestion), answered like in Claude Code: pick an option (or several), or type your own.
@@ -227,7 +277,7 @@
         <div class="qopts">${q.options.map(o => `<button type="button" class="qopt ${cur.on.includes(o.label) ? 'on' : ''}" aria-pressed="${cur.on.includes(o.label)}" data-act="q-pick" data-ask="${a.id}" data-n="${n}" data-label="${esc(o.label)}" data-multi="${q.multiSelect ? 1 : ''}"><b>${esc(o.label)}</b>${o.description ? `<span class="sm muted">${esc(o.description)}</span>` : ''}${o.preview && cur.on.includes(o.label) ? `<pre class="qprev">${esc(o.preview)}</pre>` : ''}</button>`).join('')}</div>
         <input class="inp" id="qo-${a.id}-${n}" data-qother="${a.id}" data-n="${n}" placeholder="Or type your own answer" aria-label="Your own answer" value="${esc(cur.other)}"></div>`;
     }).join('');
-    return `<div class="qcard qform"><b>Claude asks</b>${qs}<div class="line">${btn('Send answers', 'q-send', `data-key="${key}" data-id="${a.id}" ${sp}`, 'p')}${btn('Skip', sp ? 'sprint-allow' : 'allow', `data-key="${key}" data-id="${a.id}" data-choice="deny" ${sp}`, 'g')}</div></div>`;
+    return `<div class="qcard qform"><b>Claude asks</b>${qs}${sendState(a.id) || `<div class="line">${btn('Send answers', 'q-send', `data-key="${key}" data-id="${a.id}" ${sp}`, 'p')}${btn('Skip', sp ? 'sprint-allow' : 'allow', `data-key="${key}" data-id="${a.id}" data-choice="deny" ${sp}`, 'g')}</div>`}</div>`;
   }
   function composer(scope, p) {
     const list = state.prompts.filter(x => !x.projectId || (p && x.projectId === p.id));
@@ -304,7 +354,7 @@
     const head = slash.kind === 'file' ? old.slice(0, slash.at) + '@' + name + ' ' : `/${name} `, v = slash.kind === 'file' ? head + old.slice(slash.end) : head;
     drafts['box-' + slash.scope] = v; slash = null; render(); const b = document.getElementById(box?.id); if (b) { b.value = v; b.focus(); b.setSelectionRange(head.length, head.length); }
   }
-  const backBtn = (v = 'list', p = '') => `<button type="button" class="btn g back" data-act="go" data-v="${v}" data-p="${p}" aria-label="Back">‹</button>`;
+  const backBtn = (v = 'home', p = '') => `<button type="button" class="btn g back" data-act="go" data-v="${v}" data-p="${p}" aria-label="Back">‹</button>`;
 
   /* ---------- views ---------- */
   function viewMain() {
@@ -447,7 +497,7 @@
     return ev.length ? `<details class="card timeline" data-keep="tl-${s.id}"><summary><b>Timeline</b> <span class="sm muted">${ev.length} events</span></summary><ul class="tl">${ev.map(e => `<li><span class="sm muted">${new Date(e.at).toLocaleTimeString()}</span> ${esc(e.text)}</li>`).join('')}</ul></details>` : '';
   }
   function askCards(p, s, live) {
-    return live.flatMap(x => x.asks.map(a => a.kind === 'question' && a.questions?.length ? questionCard(x.id, a, `data-p="${p.id}" data-s="${s.id}"`) : `<div class="tcard ask"><b>${a.kind === 'question' ? 'Claude asks' : 'Claude wants to run'}</b><span class="mono sm">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="row">${btn('Allow once', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="allow"`, 'p sm')}${btn('Deny', 'sprint-allow', `data-p="${p.id}" data-s="${s.id}" data-key="${x.id}" data-id="${a.id}" data-choice="deny"`, 'sm')}</div></div>`)).join('');
+    return live.flatMap(x => x.asks.map(a => a.kind === 'question' && a.questions?.length ? questionCard(x.id, a, `data-p="${p.id}" data-s="${s.id}"`) : `<div class="tcard ask"><b>${a.kind === 'question' ? 'Claude asks' : 'Claude wants to run'}</b><span class="mono sm">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="row wrapf">${allowButtons(x.id, a, `data-p="${p.id}" data-s="${s.id}"`)}</div></div>`)).join('');
   }
   function sprintDetail(p, s) {
     const done = s.tasks.filter(t => t.state === 'verified').length, n = s.tasks.length, live = sprintLive(s), planning = live.some(x => x.id.endsWith(':chat'));
@@ -583,21 +633,35 @@
     const dl = $('#dialog'); if (!dl.open || !dl.dataset.task) return;
     for (const p of state.projects) for (const s of p.sprints || []) { const t = s.tasks.find(x => x.id === dl.dataset.task); if (t && dl.querySelector('.stepper')) { if (!dl.contains(document.activeElement) || document.activeElement.id?.startsWith('hint-')) taskDetail(p, s, t); return; } }
   }
-  function viewWaiting() {
-    const items = waiting();
-    const card = it => {
-      const p = it.p, pid = p?.id || '';
-      const open = `<button type="button" class="lnk" data-act="go" data-v="chat" data-p="${pid}">Open chat</button>`;
-      if ((it.kind === 'ask' || it.kind === 'sprint-ask') && it.a.kind === 'question' && it.a.questions?.length) return `<div class="card"><b>${esc(p ? p.name : 'Main chat')}${it.s ? ` · ${esc(it.s.name)}` : ''}</b>${questionCard(it.key, it.a, it.s ? `data-p="${pid}" data-s="${it.s.id}"` : '')}</div>`;
-      if (it.kind === 'ask') return `<div class="card"><div class="row between">${chip('flag', 'Needs your OK')}<b>${esc(p ? p.name : 'Main chat')}</b></div><span class="mono">${esc(it.a.detail || (it.a.questions || []).map(q => q.question).join('\n'))}</span><div class="row wrapf">${btn('Allow once', 'allow', `data-key="${it.key}" data-id="${it.a.id}" data-choice="allow"`, 'p')}${btn('Deny', 'allow', `data-key="${it.key}" data-id="${it.a.id}" data-choice="deny"`)}</div></div>`;
-      if (it.kind === 'job') return `<div class="card"><div class="row between wrapf"><div class="row">${chip(passed(it.j) ? 'ok' : 'bad', passed(it.j) ? 'Ready to approve' : 'Tests failed')}<b>${esc(p.name)}</b></div>${open}</div><b>${esc(it.j.request.split('\n')[0].slice(0, 120))}</b><div class="row wrapf">${btn('Approve', 'approve', `data-p="${pid}" data-job="${it.j.id}"`, 'p')}${btn('See changes', 'go', `data-v="changes" data-p="${pid}" data-job="${it.j.id}"`)}${btn('Undo', 'undo', `data-p="${pid}" data-job="${it.j.id}"`, 'g')}</div></div>`;
-      if (it.kind === 'sprint-ask') return `<div class="card"><div class="row between wrapf"><div class="row">${chip('flag', 'Sprint needs your OK')}<b>${esc(p.name)} · ${esc(it.s.name)}</b></div></div><span class="mono">${esc(it.a.detail || (it.a.questions || []).map(q => q.question).join('\n'))}</span><div class="row wrapf">${btn('Allow once', 'sprint-allow', `data-p="${pid}" data-s="${it.s.id}" data-key="${it.key}" data-id="${it.a.id}" data-choice="allow"`, 'p')}${btn('Deny', 'sprint-allow', `data-p="${pid}" data-s="${it.s.id}" data-key="${it.key}" data-id="${it.a.id}" data-choice="deny"`)}</div></div>`;
-      if (it.kind === 'sprint') return `<div class="card"><div class="row between wrapf"><div class="row">${chip(it.s.state === 'ready' ? 'ok' : 'bad', it.s.state === 'ready' ? 'Sprint ready to merge' : 'Sprint stopped')}<b>${esc(p.name)} · ${esc(it.s.name)}</b></div></div>${it.s.state === 'ready' ? '' : `<span class="sm">${esc((it.s.error || '').slice(0, 300))}</span>`}<div class="row wrapf">${btn('Open sprint', 'go', `data-v="sprints" data-p="${pid}" data-job="${it.s.id}"`, 'p')}</div></div>`;
-      if (it.kind === 'error') return `<div class="card"><div class="row between wrapf"><div class="row">${chip('bad', 'Stuck')}<b>${esc(p.name)}</b></div></div><span class="sm">${esc(it.text.slice(0, 300))}</span><div class="row wrapf">${btn('Try again', 'say', `data-scope="${pid}" data-text="Try again."`, 'p')}${btn('Open chat', 'go', `data-v="chat" data-p="${pid}"`)}</div></div>`;
-      return `<div class="card"><div class="row between wrapf"><div class="row">${chip('flag', it.kind === 'plan' ? 'Plan ready' : 'Question')}<b>${esc(p.name)}</b></div></div><span class="sm">${it.kind === 'plan' ? 'Claude made a plan and waits for Start.' : 'Claude has a few quick questions before it starts.'}</span><div class="row wrapf">${btn(it.kind === 'plan' ? 'Review plan' : 'Answer', 'go', `data-v="chat" data-p="${pid}"`, 'p')}${it.kind === 'plan' ? btn('Start', 'start', `data-scope="${pid}"`) : ''}</div></div>`;
-    };
-    return `<div class="phead">${backBtn()}<div class="col grow"><h2>Waiting on you</h2><span class="sm muted">${items.length} item${items.length === 1 ? '' : 's'} from all projects</span></div></div>
-      <div class="page"><div class="wrap">${items.map(card).join('') || '<div class="card empty"><h2>All clear</h2><p class="muted">Nothing is waiting on you.</p></div>'}</div></div>`;
+  // One card in the Overview inbox: a prompt, question, decision or problem from any project.
+  function inboxCard(it) {
+    const p = it.p, pn = p ? p.name : 'Main chat', pid = p?.id || '', sp = it.s ? `data-p="${pid}" data-s="${it.s.id}"` : '';
+    const where = it.s ? `Sprint · ${it.s.name}` : 'Chat', ago = JCI.age(it.at);
+    const open = !p ? btn('Open chat', 'go', 'data-v="main"', 'g') : it.s ? btn('Open sprint', 'go', `data-v="sprints" data-p="${pid}" data-job="${it.s.id}"`, it.kind === 'sprint' ? 'p' : 'g') : btn('Open chat', 'go', `data-v="chat" data-p="${pid}"`, 'g');
+    const head = (k, t, risk) => `<div class="ihead"><div class="row wrapf">${chip(k, t)}${risk ? chip(risk === 'risky' ? 'bad' : 'pend', risk === 'risky' ? 'Risky' : 'Unclear') : ''}<b>${esc(pn)}</b></div><span class="row imeta"><span class="sm muted">${esc(where)}</span>${ago ? `<span class="sm muted" title="Waiting since you saw it">⏱ ${esc(ago)}</span>` : ''}</span></div>`;
+    const card = (body, cls = '') => `<div class="card wcard ${cls}" role="group" aria-label="${esc(pn)}">${body}</div>`;
+    if ((it.kind === 'ask' || it.kind === 'sprint-ask') && it.a.kind === 'question' && it.a.questions?.length) return card(`${head('flag', 'Question')}${questionCard(it.key, it.a, sp)}`);
+    if (it.kind === 'ask' || it.kind === 'sprint-ask') {
+      const r = it.a.kind === 'question' ? '' : JCI.risk(it.a.detail);
+      return card(`<div class="ihead"><div class="row wrapf">${chip('flag', it.s ? 'Sprint needs your OK' : 'Needs your OK')}${r ? chip(r === 'risky' ? 'bad' : 'pend', r === 'risky' ? 'Risky' : 'Unclear') : ''}<b>${esc(pn)}</b></div><span class="row imeta"><span class="sm muted">${esc(where)}</span>${ago ? `<span class="sm muted">⏱ ${esc(ago)}</span>` : ''}${open}</span></div><span class="mono cmdl">${esc(it.a.detail || (it.a.questions || []).map(q => q.question).join('\n'))}</span><div class="row wrapf">${allowButtons(it.key, it.a, sp, false)}</div>`, r === 'risky' ? 'riskc' : '');
+    }
+    if (it.kind === 'job') return card(`<div class="ihead"><div class="row wrapf">${chip(passed(it.j) ? 'ok' : 'bad', passed(it.j) ? 'Ready to approve' : 'Tests failed')}<b>${esc(pn)}</b></div><span class="row imeta"><span class="sm muted">Chat</span>${ago ? `<span class="sm muted">⏱ ${esc(ago)}</span>` : ''}${open}</span></div><b>${esc(it.j.request.split('\n')[0].slice(0, 120))}</b><div class="row wrapf">${btn('Approve', 'approve', `data-p="${pid}" data-job="${it.j.id}"`, 'p')}${btn('See changes', 'go', `data-v="changes" data-p="${pid}" data-job="${it.j.id}"`)}${btn('Undo', 'undo', `data-p="${pid}" data-job="${it.j.id}"`, 'g')}</div>`);
+    if (it.kind === 'sprint') return card(`<div class="ihead"><div class="row wrapf">${chip(it.s.state === 'ready' ? 'ok' : 'bad', it.s.state === 'ready' ? 'Sprint ready to merge' : 'Sprint stopped')}<b>${esc(pn)} · ${esc(it.s.name)}</b></div><span class="row imeta"><span class="sm muted">Sprint</span>${ago ? `<span class="sm muted">⏱ ${esc(ago)}</span>` : ''}</span></div>${it.s.state === 'ready' ? '' : `<span class="sm">${esc((it.s.error || '').slice(0, 300))}</span>`}<div class="row wrapf">${open}</div>`);
+    if (it.kind === 'error') return card(`<div class="ihead"><div class="row wrapf">${chip('bad', 'Stuck')}<b>${esc(pn)}</b></div><span class="row imeta"><span class="sm muted">Chat</span>${ago ? `<span class="sm muted">⏱ ${esc(ago)}</span>` : ''}</span></div><span class="sm">${esc(it.text.slice(0, 300))}</span><div class="row wrapf">${btn('Try again', 'say', `data-scope="${pid}" data-text="Try again."`, 'p')}${btn('Open chat', 'go', `data-v="chat" data-p="${pid}"`)}</div>`);
+    return card(`<div class="ihead"><div class="row wrapf">${chip('flag', it.kind === 'plan' ? 'Plan ready' : 'Question')}<b>${esc(pn)}</b></div><span class="row imeta"><span class="sm muted">Chat</span>${ago ? `<span class="sm muted">⏱ ${esc(ago)}</span>` : ''}</span></div><span class="sm">${it.kind === 'plan' ? 'Claude made a plan and waits for Start.' : 'Claude has a few quick questions before it starts.'}</span><div class="row wrapf">${btn(it.kind === 'plan' ? 'Review plan' : 'Answer', 'go', `data-v="chat" data-p="${pid}"`, 'p')}${it.kind === 'plan' ? btn('Start', 'start', `data-scope="${pid}"`) : ''}</div>`);
+  }
+  // The home page: everything waiting on you, across projects, then the projects.
+  function viewHome() {
+    const items = waiting(), shown = inboxAll ? items : items.slice(0, 6), blocked = items.filter(i => JCI.group(i) === 0).length;
+    const running = state.work.live.length + state.projects.reduce((n, p) => n + openSprints(p).filter(s => s.state === 'running').length, 0);
+    const groups = [['Claude is waiting', 0], ['Decisions', 1], ['Problems', 2]];
+    const inbox = items.length ? `<section class="col" id="inbox" aria-label="Needs you"><div class="col"><h2>Needs you <span class="cnt0">${items.length}</span></h2><span class="sm muted">${blocked ? `${blocked} blocked, ` : ''}oldest first · answer here, no need to open the project</span></div>
+      ${groups.map(([t, g]) => { const l = shown.filter(i => JCI.group(i) === g); return l.length ? `<div class="col igroup"><b class="sm muted">${t}</b>${l.map(inboxCard).join('')}</div>` : ''; }).join('')}
+      ${items.length > 6 ? `<button type="button" class="btn ${inboxAll ? 'g' : ''}" data-act="inbox-all">${inboxAll ? 'Show fewer' : `Show all ${items.length}`}</button>` : ''}</section>`
+      : `<section class="col" id="inbox" aria-label="Needs you"><h2>Needs you</h2><p class="muted">Nothing is waiting on you.</p></section>`;
+    const rows = state.projects.map(p => { const [k, t] = status(p); return `<div class="card prow"><span class="dot ${k}"></span><div class="col grow"><b>${esc(p.name)}</b><span class="sm muted">${esc(t)}</span></div>${btn('Open', 'go', `data-v="board" data-p="${p.id}"`, 'g')}</div>`; }).join('') || '<p class="muted">No projects yet. Add one to start.</p>';
+    return `<div class="page"><div class="wrap" style="max-width:1000px"><div class="col"><h1>Overview</h1><span class="muted">${state.projects.length} project${state.projects.length === 1 ? '' : 's'} · ${items.length} waiting on you · ${running} running</span></div>
+      ${inbox}<section class="col"><h2>Projects</h2>${rows}<div class="row wrapf">${btn('＋ Add project', 'add-project', '', 'g')}<span class="show-m row wrapf">${btn('Main chat', 'go', 'data-v="main"', 'g')}${btn('Saved prompts', 'go', 'data-v="prompts"', 'g')}</span></div></section></div></div>`;
   }
   function viewPrompts() {
     const scopeSel = (id, cur) => `<select class="inp" id="${id}" aria-label="Where it shows"><option value="">All projects</option>${state.projects.map(p => `<option value="${p.id}" ${cur === p.id ? 'selected' : ''}>Only ${esc(p.name)}</option>`).join('')}</select>`;
@@ -609,8 +673,10 @@
   /* ---------- render ---------- */
   function render(jump) {
     if (!state) return;
-    if (!route.v) route.v = phone() ? 'list' : state.projects.length ? 'board' : 'main';
-    if (['board', 'run', 'changes'].includes(route.v) && !P(route.p)) { route.p = state.projects[0]?.id || ''; if (!route.p) route.v = 'main'; }
+    settle(); loaded = true;
+    if (!route.v) route.v = 'home';
+    if (['board', 'run', 'changes'].includes(route.v) && !P(route.p)) route.v = 'home';
+    $('#offline').hidden = fresh;
     const a = document.activeElement, focus = a?.id ? { id: a.id, s: a.selectionStart, e: a.selectionEnd } : null;
     const box = $('#msgs'), atBottom = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 60, oldTop = box?.scrollTop;
     const w = waiting().length;
@@ -619,8 +685,9 @@
       ${isPhone ? '' : '<button type="button" class="btn" data-act="settings-global" aria-label="Settings" title="Settings">⚙</button>'}
       <button type="button" class="btn" data-act="go" data-v="waiting">📥 <span class="wlabel">Waiting on you</span>${w ? ` <span class="cnt">${w}</span>` : ''}</button>
       <span class="dot ${online ? 'run' : 'bad'}" title="${online ? 'Connected to JustCode' : 'Reconnecting…'}"></span>`;
-    const sel = route.v === 'main' ? 'main' : ['board', 'run', 'changes'].includes(route.v) ? route.p : '';
-    $('#rail').innerHTML = `<button type="button" class="pitem ${sel === 'main' ? 'on' : ''}" data-act="go" data-v="main" aria-current="${sel === 'main'}">💬<span class="grow"><span class="nm">Main chat</span><span class="st">Sees all projects</span></span></button>
+    const sel = route.v === 'home' ? 'home' : route.v === 'main' ? 'main' : ['board', 'run', 'changes'].includes(route.v) ? route.p : '';
+    $('#rail').innerHTML = `<button type="button" class="pitem ${sel === 'home' ? 'on' : ''}" data-act="go" data-v="home" aria-current="${sel === 'home'}">🏠<span class="grow"><span class="nm">Overview</span><span class="st">${w ? `${w} waiting on you` : 'All projects'}</span></span></button>
+      <button type="button" class="pitem ${sel === 'main' ? 'on' : ''}" data-act="go" data-v="main" aria-current="${sel === 'main'}">💬<span class="grow"><span class="nm">Main chat</span><span class="st">Sees all projects</span></span></button>
       <div class="navg">Projects</div>${state.projects.map(p => { const [k, t] = status(p); return `<button type="button" class="pitem ${sel === p.id ? 'on' : ''}" data-act="go" data-v="board" data-p="${p.id}" aria-current="${sel === p.id}"><span class="dot ${k}"></span><span class="grow"><span class="nm">${esc(p.name)}</span><span class="st">${esc(t)}</span></span></button>`; }).join('')}
       <button type="button" class="pitem" data-act="add-project">＋<span class="nm">Add project</span></button>
       <div class="navg">More</div><button type="button" class="pitem" data-act="go" data-v="prompts">★<span class="nm">Saved prompts</span></button>`;
@@ -629,12 +696,13 @@
     const here = JSON.stringify([route.v, route.p, route.job]), key = e => `${e.tagName}.${e.className}`;
     const kept = here === lastRoute ? [...$('#main').querySelectorAll('*')].filter(e => e.scrollTop > 0 && e.id !== 'msgs').map(e => { const k = key(e); return [k, [...$('#main').querySelectorAll('*')].filter(x => key(x) === k).indexOf(e), e.scrollTop]; }) : [];
     lastRoute = here;
-    $('#main').innerHTML = route.v === 'main' ? viewMain() : route.v === 'run' && p ? viewRun(p) : route.v === 'changes' && p ? viewChanges(p, route.job) : route.v === 'waiting' ? viewWaiting() : route.v === 'prompts' ? viewPrompts() : p && route.v === 'board' ? viewBoard(p) : '';
+    $('#main').innerHTML = route.v === 'main' ? viewMain() : route.v === 'run' && p ? viewRun(p) : route.v === 'changes' && p ? viewChanges(p, route.job) : route.v === 'home' ? viewHome() : route.v === 'prompts' ? viewPrompts() : p && route.v === 'board' ? viewBoard(p) : '';
     // Sections the user opened or closed stay that way when the page is redrawn.
     document.querySelectorAll('details[data-keep]').forEach(x => { if (x.dataset.keep in openKeep) x.open = openKeep[x.dataset.keep]; });
     if (kept.length) { const all = [...$('#main').querySelectorAll('*')]; for (const [k, i, top] of kept) { const e = all.filter(x => key(x) === k)[i]; if (e) e.scrollTop = top; } }
     if (p && route.v === 'board' && drawerOpen) markSeen(p);
-    document.body.classList.toggle('in-view', route.v !== 'list');
+    document.body.classList.add('in-view');
+    if (wantInbox) { wantInbox = false; $('#inbox')?.scrollIntoView(); }
     const nb = $('#msgs'); if (nb) nb.scrollTop = jump || atBottom ? nb.scrollHeight : oldTop;
     document.querySelectorAll('textarea.box').forEach(t => { if (t.value.includes('\n') || t.scrollHeight > t.clientHeight + 2) { t.style.height = 'auto'; t.style.height = Math.min(200, t.scrollHeight) + 'px'; } });
     refreshTask();
@@ -698,7 +766,7 @@
         async f => { await sprintCmd('sprint.stuck', p, s, { taskId: t.id, action: 'retry', title: f.get('title'), acceptance: f.get('acceptance'), hint: f.get('hint') }); toast('Task updated. Trying again.'); }, 'Save and retry');
       return;
     }
-    if (act === 'sprint-allow') { await sprintCmd('sprint.answer', p, s, { key: d.key, id: d.id, choice: d.choice }); return; }
+    if (act === 'sprint-allow') { await sendAnswer(d.id, p.name, () => sprintCmd('sprint.answer', p, s, { key: d.key, id: d.id, choice: d.choice })); return; }
     if (act === 'sprint-run') { await sprintCmd('sprint.run', p, s); toast('Sprint started. Tasks run one by one.'); return; }
     if (act === 'sprint-pause') { await sprintCmd('sprint.pause', p, s); return; }
     if (act === 'sprint-resume') { await sprintCmd('sprint.resume', p, s); return; }
@@ -753,9 +821,17 @@
     const b = e.target.closest('[data-act]');
     if (menu && !e.target.closest('.popwrap')) { menu = ''; render(); }
     if (!b || b.disabled) return;
+    const d = b.dataset; let act = d.act;
+    if (act === 'inbox-all') { inboxAll = !inboxAll; render(); return; }
+    if (act === 'allow-cancel') { delete confirming[d.id]; render(); return; }
+    // Risky or unclear commands need a second click (D13): the first Allow only asks "Run this exactly as shown?".
+    if ((act === 'allow' || act === 'sprint-allow') && d.choice === 'allow') {
+      const a = findAsk(d.key, d.id);
+      if (a && a.kind !== 'question' && JCI.risk(a.detail)) { confirming[d.id] = { detail: a.detail || '' }; render(); return; }
+    }
+    if (act === 'allow-yes') act = d.s ? 'sprint-allow' : 'allow';
     // Answer buttons work once: a double click must not answer twice.
-    if (['allow', 'sprint-allow', 'q-send', 'allow-always'].includes(b.dataset.act)) b.closest('.qcard,.tcard,.card')?.querySelectorAll('button').forEach(x => { x.disabled = true; });
-    const d = b.dataset, act = d.act;
+    if (['allow', 'sprint-allow', 'q-send', 'allow-always'].includes(act)) b.closest('.qcard,.tcard,.card')?.querySelectorAll('button').forEach(x => { x.disabled = true; });
     try {
       if (act === 'go') { go(d.v, d.p || (['chat', 'board', 'run', 'changes', 'sprints'].includes(d.v) ? route.p : ''), d.job || ''); return; }
       if (act === 'drawer') { setDrawer(!drawerOpen); return; }
@@ -779,10 +855,11 @@
         const answers = {}, sel = picks[d.id] || {};
         ask.questions.forEach((q, n) => { const c = sel[n] || { on: [], other: '' }, v = [...c.on, c.other.trim()].filter(Boolean).join(', '); if (v) answers[q.question] = v; });
         if (Object.keys(answers).length < ask.questions.length) { toast('Answer each question, or press Skip.'); render(); return; }
-        if (d.s) { const sp = P(d.p), ss = sp.sprints.find(x => x.id === d.s); await sprintCmd('sprint.answer', sp, ss, { key: d.key, id: d.id, choice: 'allow', answers }); } else await command('work.answer', { key: d.key, id: d.id, choice: 'allow', answers });
+        const sp = d.s ? P(d.p) : null, ss = sp?.sprints.find(x => x.id === d.s);
+        await sendAnswer(d.id, sp ? sp.name : P(d.key.split(':')[0])?.name || 'Main chat', () => ss ? sprintCmd('sprint.answer', sp, ss, { key: d.key, id: d.id, choice: 'allow', answers }) : command('work.answer', { key: d.key, id: d.id, choice: 'allow', answers }));
         delete picks[d.id]; return;
       }
-      if (act === 'allow') { await command('work.answer', { key: d.key, id: d.id, choice: d.choice }); return; }
+      if (act === 'allow') { await sendAnswer(d.id, P(d.key.split(':')[0])?.name || 'Main chat', () => command('work.answer', { key: d.key, id: d.id, choice: d.choice })); return; }
       if (act === 'allow-always') { const pid = d.key.split(':')[0]; await command('project.permission', { mode: 'auto' }, pid); await command('work.answer', { key: d.key, id: d.id, choice: 'allow' }); toast('This chat now runs commands without asking. Change it with the shield icon.'); return; }
       if (act === 'model-menu') { if (!state.modelList?.length && d.key.startsWith('mdl-') && !loading.has('models')) { loading.add('models'); command('talk.commands', {}, d.key.slice(4)).catch(() => undefined).finally(() => loading.delete('models')); }
         menu = menu === d.key ? '' : d.key; render(); document.querySelector('.ppop .popt.on')?.focus(); return; }
@@ -902,10 +979,10 @@
     if (token) { history.replaceState(null, '', '/'); await api('/api/bootstrap', { token }); }
     isPhone = !!(await api('/api/health')).phone;
     if (!isPhone) phoneOn = !!(await api('/api/phone', { action: 'status' }).catch(() => ({}))).on;
-    parseHash(); state = await api('/api/state'); online = true; render(true); if (!isPhone) showSplit(splitUrl);
+    parseHash(); state = await api('/api/state'); online = true; fresh = true; render(true); if (!isPhone) showSplit(splitUrl);
     stream = new EventSource('/api/events');
-    stream.onmessage = e => { state = JSON.parse(e.data); online = true; render(); };
-    stream.onerror = () => { online = false; render(); api('/api/state').then(v => { state = v; online = true; render(); }, () => undefined); };
+    stream.onmessage = e => { state = JSON.parse(e.data); online = true; fresh = true; render(); };
+    stream.onerror = () => { online = false; fresh = false; render(); api('/api/state').then(v => { state = v; online = true; fresh = true; render(); }, () => undefined); };
   }
   boot().catch(e => { if (signedOutShown) return; $('#main').innerHTML = `<div class="empty"><h1>Connect to JustCode</h1><p>${esc(e.message)}</p><p>Is JustCode running? Start it in Terminal, then reload this page.</p></div>`; });
 })();

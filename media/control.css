@@ -180,3 +180,13 @@ body.with-split #rail{width:220px}
 .agpop{min-width:300px;max-width:380px;max-height:50vh;overflow:auto}.agrow{display:flex;gap:8px;align-items:flex-start;padding:6px 2px;border-top:1px solid var(--line)}.agdot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none;background:var(--ink2);opacity:.5}.agdot.run{background:var(--ok);opacity:1}.agdot.bad{background:var(--bad);opacity:1}.agrow .agdot{margin-top:6px}.agrow b{font-size:13px}.agrow .mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:300px}
 .ctools{container-type:inline-size;gap:4px;flex-wrap:wrap}.ctools .cbtn{padding:6px 8px}@container (max-width:420px){.cword{display:none}}
 .cfiles{display:flex;flex-direction:column;gap:4px;max-height:40vh;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:6px}.cfile{display:flex;align-items:center;gap:8px;font-size:13px}.cfile .sel{width:auto;padding:4px 6px;font-size:12.5px}.cfile .chip{flex:none;min-width:58px;text-align:center}.ell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+
+/* Overview: the Needs you inbox and the project list */
+#inbox{gap:12px}.igroup{gap:8px}.wcard.riskc{border-color:var(--bad)}
+.ihead{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}.imeta{gap:10px;flex-wrap:wrap}
+.cmdl{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface2);border-radius:10px;padding:8px 10px}
+.banner.cfm{align-items:center}.sendst{padding:6px 0}.prow{flex-direction:row;align-items:center;gap:10px}
+#offline{margin:0;border-radius:0;justify-content:center}
+.show-m{display:none}
+@media (max-width:760px){.show-m{display:flex}.ihead{flex-direction:column;align-items:flex-start}}
+#offline[hidden]{display:none}
