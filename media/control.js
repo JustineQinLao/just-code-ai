@@ -165,6 +165,7 @@
   async function commitDialog(p, msgId, again) {
     const st = again ? commitDraft.st : await command('git.status', {}, p.id), files = st.files || [];
     if (!files.length) { toast('Nothing to commit: no changed files.'); return; }
+    // Haiku always writes the messages (cheap); a list from an older chat reply is only used when one was given.
     const m = msgId && p.talk.messages.find(x => x.id === msgId), proposed = again ? commitDraft.proposed : (m && commitsIn(m.text)) || [];
     const groups = again ? commitDraft.groups : proposed.length ? proposed.map(x => ({ message: x.message, files: x.files })) : [{ message: '', files: files.map(f => f.path) }];
     const writing = !again && !proposed.length;
