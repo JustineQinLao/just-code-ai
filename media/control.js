@@ -161,11 +161,13 @@
     const gs = commitsIn(m.text);
     return `<div class="spadd"><div class="col grow"><b>${gs.length === 1 ? esc(gs[0].message.split('\n')[0]) : `${gs.length} commits proposed`}</b><span class="sm muted">${gs.length > 1 ? gs.map(x => esc(x.message.split('\n')[0])).join(' · ') : `${gs[0].files.length} file${gs[0].files.length === 1 ? '' : 's'}`}</span></div>${btn('Commit…', 'git-commit', `data-p="${p.id}" data-m="${m.id}"`, 'p sm')}</div>`;
   }
-  async function commitDialog(p, msgId) {
-    const st = await command('git.status', {}, p.id), files = st.files || [];
+  let commitDraft = null;  // the open Commit dialog: { p, st, groups, proposed }, kept so "Add commit" keeps what was typed
+  async function commitDialog(p, msgId, again) {
+    const st = again ? commitDraft.st : await command('git.status', {}, p.id), files = st.files || [];
     if (!files.length) { toast('Nothing to commit: no changed files.'); return; }
-    const m = msgId && p.talk.messages.find(x => x.id === msgId), proposed = (m && commitsIn(m.text)) || [];
-    const groups = proposed.length ? proposed.map(x => ({ message: x.message, files: x.files })) : [{ message: '', files: files.map(f => f.path) }];
+    const m = msgId && p.talk.messages.find(x => x.id === msgId), proposed = again ? commitDraft.proposed : (m && commitsIn(m.text)) || [];
+    const groups = again ? commitDraft.groups : proposed.length ? proposed.map(x => ({ message: x.message, files: x.files })) : [{ message: '', files: files.map(f => f.path) }];
+    commitDraft = { p, st, groups, proposed };
     const owner = path => groups.findIndex(gr => gr.files.some(f => f === path || path.startsWith(f.replace(/\/?$/, '/'))));
     const code = c => ({ M: 'changed', A: 'new', '??': 'new', D: 'deleted', R: 'renamed' }[c] || c);
     const opts = cur => groups.map((_, i) => `<option value="${i}" ${cur === i ? 'selected' : ''}>${groups.length === 1 ? 'Commit' : `Commit ${i + 1}`}</option>`).join('') + `<option value="-1" ${cur === -1 ? 'selected' : ''}>Leave out</option>`;
@@ -177,7 +179,14 @@
         const out = groups.map((_, i) => ({ message: String(fd.get('msg-' + i) || ''), files: files.filter((f, k) => fd.get('file-' + k) === String(i)).map(f => f.path) })).filter(x => x.files.length);
         const r = await command('git.commit', { groups: out }, p.id);
         toast(`${r.commits.length} commit${r.commits.length === 1 ? '' : 's'} made on ${st.branch}.`);
-      }, groups.length > 1 ? `Make ${groups.length} commits` : 'Commit');
+      }, groups.length > 1 ? `Make ${groups.length} commits` : 'Commit', groups.length < 8 ? btn('+ Add commit', 'git-add-group', '', 'g sm') : '');
+  }
+  // Reads the open dialog back into the draft (messages typed, files moved), adds an empty commit, and draws it again.
+  function addCommitGroup() {
+    const d = commitDraft, form = $('#dialog form'); if (!d || !form) return;
+    const fd = new FormData(form), files = d.st.files;
+    d.groups = d.groups.map((gr, i) => ({ message: String(fd.get('msg-' + i) ?? gr.message), files: files.filter((f, k) => fd.get('file-' + k) === String(i)).map(f => f.path) }));
+    d.groups.push({ message: '', files: [] }); commitDialog(d.p, null, true);
   }
   // Background work Claude started (a test run, an agent) that outlives its reply.
   const bgOf = key => (state.work.background || []).find(x => x.id === key);
@@ -794,6 +803,7 @@
       if (act === 'phone') { await phonePanel(); return; }
       if (act === 'phone-on' || act === 'phone-off' || act === 'phone-link') { await phonePanel(act.slice(6)); return; }
       if (act === 'git-commit') { await commitDialog(P(d.p), d.m); return; }
+      if (act === 'git-add-group') { addCommitGroup(); return; }
       if (act === 'git-push') {
         const p = P(d.p), st = await command('git.status', {}, p.id);
         if (!st.ahead) { toast('Nothing to push.'); return; }
