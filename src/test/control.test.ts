@@ -578,3 +578,20 @@ test('sprints in different projects run at the same time; sprints in one project
     assert.equal([...service.runtime.live.keys()].filter(k => k.startsWith(b1.id + ':')).length, 1); assert.equal(b1.error, undefined);
   } finally { await service.close(); a.clean(); b.clean(); }
 });
+
+test('"Allow everything" on a project also stops permission prompts while its sprints build; review stays read-only', async () => {
+  const f = await fixture(), options: SessionOptions[] = [];
+  const service = new ControlService(path.join(f.dir, 'state'), { bin: () => '/fake/claude', makeSession: o => { options.push(o); return new FakeSession(o); } });
+  try {
+    const p = await project(service, f.root);
+    const run = async (name: string) => { const s = service.store.createSprint(p, name, 'G', 'main', 'works'); s.tasks = [{ id: uid(), title: 'build ' + name, acceptance: 'works', dependsOn: [], state: 'todo' }];
+      await send(service, 'sprint.run', p.id, s.id, {}, s.revision); await waitFor(() => ['ready', 'blocked'].includes(s.state)); assert.equal(s.state, 'ready', s.error); };
+    await run('asks'); const ask = options.find(o => !o.readOnly)!;
+    assert.ok(!ask.approveAll && !ask.allowed!.includes('Bash'), 'by default commands ask first');
+    options.length = 0; await send(service, 'project.permission', p.id, undefined, { mode: 'auto' }); await run('auto');
+    const build = options.find(o => !o.readOnly)!, review = options.find(o => o.readOnly)!;
+    assert.ok(build.approveAll && build.allowed!.includes('Bash'));
+    assert.ok(!review.approveAll && !review.allowed!.includes('Bash'));
+    assert.match(build.guard!('Bash', { command: 'git commit -m x' }) ?? '', /JustCode owns Git/, 'the guard still applies');
+  } finally { await service.close(); f.clean(); }
+});

@@ -243,7 +243,7 @@
   const svg = d => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
   const PERM = {
     ask: { icon: svg('<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/>'), t: 'Ask me first', d: 'Claude edits files in your folder (you can undo) and asks before running commands or using other tools.' },
-    auto: { icon: svg('<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>'), t: 'Allow everything', d: 'No permission prompts: any command or tool, such as Chrome or artifacts. Git, JustCode files and files outside the project stay blocked.' },
+    auto: { icon: svg('<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>'), t: 'Allow everything', d: 'No permission prompts, in this chat and in this project’s sprints: any command or tool, such as Chrome or artifacts. Git, JustCode files and files outside the project stay blocked.' },
     read: { icon: svg('<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'), t: 'Read only', d: 'Claude reads and answers. It never edits files or runs commands.' },
   };
   let menu = '';

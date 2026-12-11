@@ -112,6 +112,7 @@ export class ControlRuntime {
     const bin = this.deps.bin?.() ?? claudeBin('');
     if (!bin) throw new Error('Claude Code was not found. Install/sign in to Claude Code, then try again.');
     const id = sessionId ?? uid();
+    const anyCommand = !readOnly && p.permission === 'auto';
     // Each step has its own model (settings): planning chat, build and review are separate sessions.
     const step = key.endsWith(':chat') ? 'plan' : key.endsWith(':review') ? 'review' : 'build', model = this.store.data.models?.[step] ?? p.model;
     const allowedModels = loadPolicy(p.root).policy.allowedModels;
@@ -121,7 +122,9 @@ export class ControlRuntime {
       // The user's own Claude setup (skills, plugins, MCP servers, Claude in Chrome, claude.ai artifacts), like the quick chat.
       // Built-in tools stay limited (read-only steps cannot edit); other tools ask first unless allowed.
       model, effort: effortFor(this.store.data.modelList, model, effort), isolatedSettings: false, personal: true, chrome: !readOnly, subagents: !readOnly, fullPrompt: true, tools: readOnly ? ['Read', 'Glob', 'Grep', 'AskUserQuestion', 'Skill', 'WebSearch', 'WebFetch'] : undefined,
-      allowed: readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)', ...READ_ONLY_SHELL],
+      // "Allow everything" on the project (the same choice as its chat) also means no prompts while a sprint builds.
+      // The guard below still refuses Git, .justcode, files outside the sprint folder and stopping containers.
+      allowed: readOnly ? ['Read', 'Glob', 'Grep'] : anyCommand ? ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx --no-install:*)', ...READ_ONLY_SHELL], approveAll: anyCommand,
       rules: () => [], env: { ...claudeEnv(), CLAUDE_CODE_ARTIFACT: '1' }, idleMs: 60_000, label: `${p.name} / ${s.name}`, readOnly,
       guard: controlGuard(p.root, cwd, readOnly, 'any'),
       append: 'Work only within this project and approved sprint scope. Read applicable CLAUDE.md instructions. JustCode manages Git commits, branches and the final merge. Never commit, merge, switch branches, deploy, or modify .git/.justcode. Do not claim tests passed without evidence. Ask when a required product decision is missing. When the task names a skill or slash command (such as /jc-px:next or /jc-tx:next), run it with the Skill tool and follow it.',
