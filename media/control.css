@@ -178,3 +178,4 @@ body.with-split #rail{width:220px}
 
 #ask{width:min(440px,94vw)}#ask p{margin:0;color:var(--ink2);line-height:1.5}#ask ul{margin:0;padding-left:18px;color:var(--ink2);line-height:1.6}#ask .row{margin-top:8px}.btn.danger{background:var(--bad);border-color:var(--bad);color:#fff}
 .agpop{min-width:300px;max-width:380px;max-height:50vh;overflow:auto}.agrow{display:flex;gap:8px;align-items:flex-start;padding:6px 2px;border-top:1px solid var(--line)}.agdot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none;background:var(--ink2);opacity:.5}.agdot.run{background:var(--ok);opacity:1}.agdot.bad{background:var(--bad);opacity:1}.agrow .agdot{margin-top:6px}.agrow b{font-size:13px}.agrow .mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:300px}
+.ctools{container-type:inline-size;gap:4px;flex-wrap:wrap}.ctools .cbtn{padding:6px 8px}@container (max-width:420px){.cword{display:none}}
