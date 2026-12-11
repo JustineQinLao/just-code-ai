@@ -33,8 +33,10 @@ export async function controlCli(argv: string[]): Promise<number> {
   const info = read();
   if (cmd === 'status' || cmd === 'open' || cmd === 'stop') {
     if (!info) throw new Error('Local service is not running. Run just-code-ai start.');
-    await request(info, '/api/health');
-    if (cmd === 'status') { console.log(`JustCode running at http://127.0.0.1:${info.port} (PID ${info.pid})`); return 0; }
+    const health = await request(info, '/api/health'), busy: string[] = health.busy ?? [];
+    if (cmd === 'status') { console.log(`JustCode running at http://127.0.0.1:${info.port} (PID ${info.pid})${busy.length ? `. Claude is working: ${busy.join(', ')}` : ''}`); return 0; }
+    // Stopping ends what Claude is doing; say what, and stop only when asked again with --force.
+    if (cmd === 'stop' && busy.length && !args.includes('--force')) throw new Error(`Claude is working (${busy.join(', ')}). Stopping JustCode would end it. Wait, or run stop --force.`);
     if (cmd === 'stop') { await request(info, '/api/stop', 'POST'); console.log('Stopping JustCode; active sprints will be paused.'); return 0; }
     const link = await request(info, '/api/link', 'POST'); console.log(link.url); if (!args.includes('--no-open')) openBrowser(link.url); return 0;
   }

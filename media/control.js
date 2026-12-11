@@ -167,26 +167,42 @@
     if (!files.length) { toast('Nothing to commit: no changed files.'); return; }
     const m = msgId && p.talk.messages.find(x => x.id === msgId), proposed = again ? commitDraft.proposed : (m && commitsIn(m.text)) || [];
     const groups = again ? commitDraft.groups : proposed.length ? proposed.map(x => ({ message: x.message, files: x.files })) : [{ message: '', files: files.map(f => f.path) }];
-    commitDraft = { p, st, groups, proposed };
+    const writing = !again && !proposed.length;
+    if (!again) commitDraft = { p, st, groups, proposed, writing };
     const owner = path => groups.findIndex(gr => gr.files.some(f => f === path || path.startsWith(f.replace(/\/?$/, '/'))));
     const code = c => ({ M: 'changed', A: 'new', '??': 'new', D: 'deleted', R: 'renamed' }[c] || c);
     const opts = cur => groups.map((_, i) => `<option value="${i}" ${cur === i ? 'selected' : ''}>${groups.length === 1 ? 'Commit' : `Commit ${i + 1}`}</option>`).join('') + `<option value="-1" ${cur === -1 ? 'selected' : ''}>Leave out</option>`;
-    const msgs = groups.map((gr, i) => `<label for="f-msg-${i}">${groups.length === 1 ? 'Message' : `Commit ${i + 1} message`}</label><textarea class="inp" id="f-msg-${i}" name="msg-${i}" rows="2" placeholder="What changed and why">${esc(gr.message)}</textarea>`).join('');
+    const msgs = groups.map((gr, i) => `<label for="f-msg-${i}">${groups.length === 1 ? 'Message' : `Commit ${i + 1} message`}</label><textarea class="inp" id="f-msg-${i}" name="msg-${i}" rows="2" placeholder="${commitDraft.writing ? 'Claude is writing the message…' : 'What changed and why'}">${esc(gr.message)}</textarea>`).join('');
     const rows = files.map((f, k) => `<div class="cfile"><span class="chip">${esc(code(f.code))}</span><span class="mono grow ell" title="${esc(f.path)}">${esc(f.path)}</span><select class="inp sel" name="file-${k}" aria-label="Commit for ${esc(f.path)}">${opts(owner(f.path))}</select></div>`).join('');
     const ahead = st.ahead ? `<p class="sm muted">${st.ahead} earlier commit${st.ahead === 1 ? '' : 's'} not pushed yet. Push after committing with the Push button.</p>` : '';
-    dialog(`Commit on ${st.branch}`, `${msgs}<b class="sm">${files.length} changed file${files.length === 1 ? '' : 's'}</b><div class="cfiles">${rows}</div>${proposed.length ? '<p class="sm muted">Filled in from Claude\'s proposal. Check the messages and files.</p>' : ''}${ahead}<p class="sm muted">Only the files picked here are committed. Nothing is pushed.</p>`,
+    dialog(`Commit on ${st.branch}`, `${msgs}<b class="sm">${files.length} changed file${files.length === 1 ? '' : 's'}</b><div class="cfiles">${rows}</div>${commitDraft.writing ? '<p class="sm muted"><span class="spin sm"></span> Claude is writing the messages from your changes…</p>' : proposed.length ? '<p class="sm muted">Filled in by Claude. Check the messages and files.</p>' : ''}${ahead}<p class="sm muted">Only the files picked here are committed. Nothing is pushed.</p>`,
       async fd => {
         const out = groups.map((_, i) => ({ message: String(fd.get('msg-' + i) || ''), files: files.filter((f, k) => fd.get('file-' + k) === String(i)).map(f => f.path) })).filter(x => x.files.length);
         const r = await command('git.commit', { groups: out }, p.id);
         toast(`${r.commits.length} commit${r.commits.length === 1 ? '' : 's'} made on ${st.branch}.`);
       }, groups.length > 1 ? `Make ${groups.length} commits` : 'Commit', groups.length < 8 ? btn('+ Add commit', 'git-add-group', '', 'g sm') : '');
+    // No proposal from the chat: Claude writes the messages (and the split) from the changes, unless you type first.
+    if (writing) {
+      const draft = commitDraft;
+      command('git.suggest', {}, p.id).catch(() => ({ groups: [] })).then(r => {
+        if (commitDraft !== draft || !$('#dialog').open) return;
+        draft.writing = false;
+        const typed = [...document.querySelectorAll('#dialog textarea')].some(t => t.value.trim());
+        if (r.groups?.length && !typed) { draft.groups = r.groups; draft.proposed = r.groups; }
+        else { readCommitForm(draft); if (!typed) toast('Claude could not write a message. Type one.'); }
+        commitDialog(p, null, true);
+      });
+    }
   }
   // Reads the open dialog back into the draft (messages typed, files moved), adds an empty commit, and draws it again.
-  function addCommitGroup() {
-    const d = commitDraft, form = $('#dialog form'); if (!d || !form) return;
+  function readCommitForm(d) {
+    const form = $('#dialog form'); if (!form) return;
     const fd = new FormData(form), files = d.st.files;
     d.groups = d.groups.map((gr, i) => ({ message: String(fd.get('msg-' + i) ?? gr.message), files: files.filter((f, k) => fd.get('file-' + k) === String(i)).map(f => f.path) }));
-    d.groups.push({ message: '', files: [] }); commitDialog(d.p, null, true);
+  }
+  function addCommitGroup() {
+    const d = commitDraft; if (!d || !$('#dialog form')) return;
+    readCommitForm(d); d.groups.push({ message: '', files: [] }); commitDialog(d.p, null, true);
   }
   // Background work Claude started (a test run, an agent) that outlives its reply.
   const bgOf = key => (state.work.background || []).find(x => x.id === key);

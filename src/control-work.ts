@@ -6,6 +6,7 @@ import * as dns from 'dns';
 import * as os from 'os';
 import { spawn, execFile, ChildProcess } from 'child_process';
 import { runPlans, RunPlan } from './control-run';
+import { changedFiles, commitContext, parseSuggestion, CommitGroup } from './control-git';
 import { Session, SessionOptions, TurnEnd, Answer, PromptImage } from './session';
 import { claudeBin, claudeEnv, sessionExists, setupChangedSince } from './claude';
 import { ControlStore, ControlProject, Talk, Job, uid, sprintFromText, archiveChat, effortFor } from './control-store';
@@ -398,6 +399,36 @@ export class ControlWork {
       this.store.data.modelListAt = Date.now(); this.store.data.modelList = models?.length ? models : this.store.data.modelList ?? [];
       p.commands = { at: Date.now(), list }; this.store.save(); return list;
     } catch { return p.commands?.list ?? []; } finally { session.kill(); }
+  }
+
+  // Commit messages for the Commit dialog when the chat proposed none: one short, tool-less Haiku answer from the diff,
+  // the project's recent commit subjects and the chat's last reply (which often says how the work splits).
+  async suggestCommits(p: ControlProject): Promise<CommitGroup[]> {
+    const files = await changedFiles(p.root); if (!files.length) return [];
+    const bin = this.deps.bin?.() ?? claudeBin(''); if (!bin) return [];
+    const c = await commitContext(p.root, files), last = [...p.talk.messages].reverse().find(m => m.role === 'assistant')?.text.slice(0, 3000) ?? '';
+    const prompt = [
+      'Write git commit messages for these uncommitted changes. Group the files into 1 to 4 logical commits (one commit is fine when it is one piece of work).',
+      'Reply with only a JSON array: [{"message":"subject line, then a blank line and a short body if useful","files":["path", ...]}]. Every file goes in exactly one commit. Use the paths exactly as listed.',
+      'Follow the style of the recent subjects (prefixes, tense, length). Say what changed and why, plainly. No co-author or tool lines.',
+      `Changed files:\n${files.map(f => `${f.code} ${f.path}`).join('\n')}`,
+      `Recent subjects:\n${c.subjects || '(none)'}`,
+      last ? `The assistant's last chat reply (it may name how to split the commits):\n${last}` : '',
+      `Stat:\n${c.stat}`, `Diff:\n${c.diff}`,
+    ].filter(Boolean).join('\n\n');
+    const session: AgentSession = (this.deps.makeSession ?? ((x: SessionOptions) => new Session(x)))({
+      bin, cwd: p.root, sessionId: uid(), resume: false, mode: 'default', model: 'haiku', effort: 'low', isolatedSettings: true, tools: [], allowed: [], rules: () => [],
+      env: claudeEnv(), idleMs: 30_000, label: `${p.name} commit message`, readOnly: true, append: '',
+    });
+    try {
+      const text = await new Promise<string>((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('timeout')), 60_000);
+        session.on('turn', (r: TurnEnd) => { clearTimeout(t); resolve(r.text ?? ''); });
+        session.on('exit', (e?: string) => { clearTimeout(t); reject(new Error(e || 'stopped')); });
+        session.start(prompt).catch(reject);
+      });
+      return parseSuggestion(text, files);
+    } catch { return []; } finally { session.kill(); }
   }
 
   // Run app: one of the project's own ways of starting (see control-run). Every part runs in its own process group;

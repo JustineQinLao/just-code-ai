@@ -56,3 +56,30 @@ export async function push(root: string) {
   await g.git(root, u.upstream ? ['push'] : ['push', '-u', 'origin', branch]);
   return { branch, pushed: u.ahead };
 }
+
+// What Claude needs to write commit messages: the changes in short (stat and a capped diff, new files' first lines)
+// and the project's recent commit subjects, so messages follow its style.
+export async function commitContext(root: string, files: Changed[], cap = 14_000) {
+  const subjects = await g.git(root, ['log', '--format=%s', '-12']).catch(() => '');
+  const stat = await g.git(root, ['diff', 'HEAD', '--stat']).catch(() => '');
+  let diff = await g.git(root, ['diff', 'HEAD', '--unified=1']).catch(() => '');
+  const fs = await import('fs'), path = await import('path');
+  for (const f of files.filter(x => x.code === '??').slice(0, 20)) {
+    try { diff += `\n+++ new file ${f.path}\n` + fs.readFileSync(path.join(root, f.path), 'utf8').split('\n').slice(0, 30).join('\n'); } catch { /* unreadable */ }
+  }
+  return { subjects, stat, diff: diff.length > cap ? diff.slice(0, cap) + '\n[cut]' : diff };
+}
+// Claude's answer: a JSON array of { message, files }. Only changed files are kept, each in one commit; files Claude
+// left out go into the last commit, so nothing changed is silently dropped.
+export function parseSuggestion(text: string, files: Changed[]): CommitGroup[] {
+  const raw = /```(?:json)?\s*([\s\S]*?)```/.exec(text)?.[1] ?? text.slice(text.indexOf('['), text.lastIndexOf(']') + 1);
+  let v: any; try { v = JSON.parse(raw); } catch { return []; }
+  if (!Array.isArray(v)) return [];
+  const known = new Set(files.map(f => f.path)), used = new Set<string>();
+  const out = v.filter(x => x && typeof x.message === 'string' && x.message.trim() && Array.isArray(x.files)).slice(0, 6)
+    .map(x => ({ message: String(x.message).trim().slice(0, 2000), files: (x.files as unknown[]).map(String).filter(f => known.has(f) && !used.has(f) && used.add(f)) }))
+    .filter(x => x.files.length);
+  const rest = files.map(f => f.path).filter(f => !used.has(f));
+  if (out.length && rest.length) out[out.length - 1].files.push(...rest);
+  return out;
+}

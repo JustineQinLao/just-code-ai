@@ -109,7 +109,7 @@ export async function startControlServer(service: ControlService, port: number, 
         }
         if (req.method === 'GET' && url.pathname === '/api/health') {
           if (!authenticated) return denied();
-          return send(res, 200, { service: 'justcode-control', pid: process.pid, version: 1, phone: door.name === 'phone' });
+          return send(res, 200, { service: 'justcode-control', pid: process.pid, version: 1, phone: door.name === 'phone', busy: service.busy() });
         }
         if (req.method === 'POST') {
           if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'JSON required.' });

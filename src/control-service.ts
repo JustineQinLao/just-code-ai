@@ -89,6 +89,12 @@ export class ControlService {
     }
     return hit?.name ?? '';
   }
+  // What Claude is doing right now (chats, background work, sprint steps), named for people: `stop` refuses while
+  // anything runs, because stopping the service ends it.
+  busy() {
+    const name = (key: string) => { const id = key.split(':')[0], p = this.store.data.projects.find(x => x.id === id), s = this.store.data.projects.flatMap(x => x.sprints ?? []).find(x => x.id === id); return p ? `${p.name} chat` : s ? `sprint ${s.name}` : 'main chat'; };
+    return [...new Set([...this.work.live.keys(), ...this.work.bg.keys(), ...this.runtime.live.keys()].map(name))];
+  }
   snapshot() {
     return { revision: this.store.data.revision, sequence: this.store.data.sequence,
       projects: this.store.data.projects.map(p => ({ ...p, available: fs.existsSync(p.root),
@@ -188,6 +194,7 @@ export class ControlService {
       if (c.type === 'job.diff') return { text: await this.work.diff(p, job) };
     }
     if (c.type === 'git.status') { const [files, u] = await Promise.all([changedFiles(p.root), unpushed(p.root)]); return { files, ...u, branch: await g.currentBranch(p.root) }; }
+    if (c.type === 'git.suggest') return { groups: await this.work.suggestCommits(p) };
     if (c.type === 'git.commit' || c.type === 'git.push') {
       if (this.work.chatBusy(p)) throw new Error('Claude is still working in this chat. Wait for it to finish first.');
       this.gitInfo.delete(p.id);

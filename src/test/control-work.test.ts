@@ -504,3 +504,14 @@ test('background work keeps the chat session open, shows in the view, and posts 
     assert.equal(fake.open, false, 'closed after the background work finished');
   } finally { await s.close(); f.clean(); }
 });
+
+test('busy names what Claude is doing, so stop can refuse instead of ending it', async () => {
+  const f = await fixture(), s = new ControlService(path.join(f.dir, 'state'), deps);
+  try {
+    const id = ((await cmd(s, 'project.add', undefined, { root: f.root })) as any).projectId;
+    assert.deepEqual(s.busy(), []);
+    s.work.live.set(`${id}:talk`, {} as any);
+    assert.deepEqual(s.busy(), [`${s.store.project(id).name} chat`]);
+    s.work.live.delete(`${id}:talk`);
+  } finally { await s.close(); f.clean(); }
+});
