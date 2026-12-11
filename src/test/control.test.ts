@@ -518,3 +518,33 @@ test('a sprint build waits for background work (a test run) before its step fini
     assert.ok(waited>=1,'the build waited for the background turn');assert.equal(closedEarly,false,'session stayed open while tests ran');
   } finally {await service.close();f.clean();}
 });
+
+test('Commit makes one commit per group with only its files; Push sends them, first push sets the upstream', async () => {
+  const { changedFiles, commitGroups, unpushed, push } = await import('../control-git');
+  const { execFileSync } = await import('child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-git-')), root = path.join(dir, 'repo'), remote = path.join(dir, 'remote.git');
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: root, encoding: 'utf8' }).trim();
+  try {
+    execFileSync('git', ['init', '--bare', '-q', remote]); fs.mkdirSync(root);
+    git('init', '-q', '-b', 'dev'); git('config', 'user.email', 't@t'); git('config', 'user.name', 'T');
+    fs.writeFileSync(path.join(root, 'a.txt'), 'a'); fs.writeFileSync(path.join(root, 'gone.txt'), 'x'); git('add', '.'); git('commit', '-qm', 'base');
+    fs.writeFileSync(path.join(root, 'a.txt'), 'a2'); fs.rmSync(path.join(root, 'gone.txt'));
+    fs.mkdirSync(path.join(root, 'docs')); fs.writeFileSync(path.join(root, 'docs', 'plan.md'), 'p');
+    fs.mkdirSync(path.join(root, '.justcode')); fs.writeFileSync(path.join(root, '.justcode', 'x'), '1'); fs.writeFileSync(path.join(root, 'left.txt'), 'stay');
+    const files = (await changedFiles(root)).map(f => f.path).sort();
+    assert.deepEqual(files, ['a.txt', 'docs/plan.md', 'gone.txt', 'left.txt'], "JustCode's own folder is never listed");
+    await assert.rejects(commitGroups(root, [{ message: 'x', files: ['a.txt'] }, { message: 'y', files: ['a.txt'] }]), /two commits/);
+    await assert.rejects(commitGroups(root, [{ message: 'x', files: ['.justcode/x'] }]), /no changes/);
+    await assert.rejects(commitGroups(root, [{ message: ' ', files: ['a.txt'] }]), /message/);
+    const made = await commitGroups(root, [{ message: 'Docs', files: ['docs/plan.md'] }, { message: 'Code', files: ['a.txt', 'gone.txt'] }]);
+    assert.equal(made.length, 2);
+    assert.deepEqual(git('log', '--format=%s', '-2').split('\n'), ['Code', 'Docs']);
+    assert.deepEqual(git('show', '--name-only', '--format=', 'HEAD').split('\n').sort(), ['a.txt', 'gone.txt']);
+    assert.deepEqual((await changedFiles(root)).map(f => f.path), ['left.txt'], 'a file left out stays changed');
+    await assert.rejects(push(root), /no remote/);
+    git('remote', 'add', 'origin', remote);
+    assert.equal((await unpushed(root)).ahead, 3);
+    assert.deepEqual(await push(root), { branch: 'dev', pushed: 3 });
+    assert.deepEqual(await unpushed(root), { ahead: 0, upstream: 'origin/dev', remote: true });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

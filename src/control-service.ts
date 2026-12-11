@@ -6,6 +6,7 @@ import { ControlStore, ControlProject, ControlSprint, ControlTask, ControlNote, 
 import { ControlRuntime, RuntimeDeps } from './control-runtime';
 import { ControlWork, onPath } from './control-work';
 import { runPlans, RunPlan } from './control-run';
+import { changedFiles, unpushed, commitGroups, push } from './control-git';
 import { findProjects } from './control-folders';
 import { cleanup, cleanupPreview } from './control-cleanup';
 import * as g from './git';
@@ -66,6 +67,19 @@ export class ControlService {
     this.planCache.set(p.id, { at: Date.now(), plans }); return plans;
   }
   // Each project's current branch, refreshed in the background (snapshots are synchronous and frequent).
+  // Changed files and unpushed commits per project, for the Commit and Push buttons (read at most every 5 seconds).
+  private gitInfo = new Map<string, { at: number; changed: number; ahead: number }>();
+  private git(p: ControlProject) {
+    const hit = this.gitInfo.get(p.id);
+    if ((!hit || Date.now() - hit.at > 5000) && fs.existsSync(p.root)) {
+      this.gitInfo.set(p.id, { at: Date.now(), changed: hit?.changed ?? 0, ahead: hit?.ahead ?? 0 });
+      void Promise.all([changedFiles(p.root), unpushed(p.root)]).then(([files, u]) => {
+        const old = this.gitInfo.get(p.id), next = { at: Date.now(), changed: files.length, ahead: u.ahead };
+        this.gitInfo.set(p.id, next); if (old?.changed !== next.changed || old?.ahead !== next.ahead) this.store.events.emit('change');
+      }, () => undefined);
+    }
+    return { changed: hit?.changed ?? 0, ahead: hit?.ahead ?? 0 };
+  }
   private branches = new Map<string, { at: number; name: string }>();
   private branch(p: ControlProject) {
     const hit = this.branches.get(p.id);
@@ -80,7 +94,7 @@ export class ControlService {
       projects: this.store.data.projects.map(p => ({ ...p, available: fs.existsSync(p.root),
         detectedChecks: fs.existsSync(p.root) ? C.checksFor(p.root, p.checks) : [],
         sprints: p.sprints.map(s => ({ ...s, chat: { ...s.chat, messages: s.chat.messages.slice(-50) } })),
-        talk: { messages: p.talk.messages.slice(-80), contextTokens: p.talk.contextTokens ?? 0, past: (p.talk.past ?? []).map(c => ({ id: c.id, title: c.title, at: c.at, count: c.messages.length })) }, jobs: p.jobs.slice(-30), runPlans: this.plans(p), branch: this.branch(p),
+        talk: { messages: p.talk.messages.slice(-80), contextTokens: p.talk.contextTokens ?? 0, past: (p.talk.past ?? []).map(c => ({ id: c.id, title: c.title, at: c.at, count: c.messages.length })) }, jobs: p.jobs.slice(-30), runPlans: this.plans(p), branch: this.branch(p), git: this.git(p),
       })), events: recentPerProject(this.store.data.events, 100), live: this.runtime.view(),
       main: { messages: this.store.data.main.messages.slice(-80) }, prompts: this.store.data.prompts, models: this.store.data.models, modelList: this.store.data.modelList ?? [], work: this.work.view() };
   }
@@ -172,6 +186,14 @@ export class ControlService {
       if (c.type === 'job.undo') { await this.work.undo(p, job); return; }
       if (c.type === 'job.restore') { await this.work.restore(p, job); this.store.save(); return; }
       if (c.type === 'job.diff') return { text: await this.work.diff(p, job) };
+    }
+    if (c.type === 'git.status') { const [files, u] = await Promise.all([changedFiles(p.root), unpushed(p.root)]); return { files, ...u, branch: await g.currentBranch(p.root) }; }
+    if (c.type === 'git.commit' || c.type === 'git.push') {
+      if (this.work.chatBusy(p)) throw new Error('Claude is still working in this chat. Wait for it to finish first.');
+      this.gitInfo.delete(p.id);
+      if (c.type === 'git.push') { const r = await push(p.root); this.store.event(p, `Pushed ${r.branch}`); return r; }
+      const made = await commitGroups(p.root, Array.isArray(v.groups) ? v.groups : []);
+      this.store.event(p, `Committed ${made.length} commit${made.length === 1 ? '' : 's'}`); return { commits: made };
     }
     if (c.type === 'app.start') { if (!await this.work.findRunning(p)) this.work.startApp(p, typeof v.plan === 'string' ? v.plan : undefined); return; }
     if (c.type === 'app.check') { await this.work.findRunning(p); return; }

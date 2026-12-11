@@ -105,7 +105,7 @@
     .replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
   const cells = l => l.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => c.trim());
   function format(text) {
-    const lines = String(text || '').replace(/```(?:justcode-(?:ask|plan|sprint)|choices)[\s\S]*?```/g, '').replace(/\r/g, '').split('\n'), out = [];
+    const lines = String(text || '').replace(/```(?:justcode-(?:ask|plan|sprint|commit)|choices)[\s\S]*?```/g, '').replace(/\r/g, '').split('\n'), out = [];
     for (let i = 0; i < lines.length;) {
       const l = lines[i];
       if (/^\s*```/.test(l)) { const body = []; i++; while (i < lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i++]); i++; out.push(`<pre><code>${esc(body.join('\n'))}</code></pre>`); continue; }
@@ -149,8 +149,35 @@
     return talk.messages.map(m => {
       const asks = m === last && m.role === 'assistant' ? block(m.text, 'ask') : null, plan = m === last && m.role === 'assistant' && !asks ? block(m.text, 'plan') : null;
       const job = p && m.jobId ? p.jobs.find(j => j.id === m.jobId) : null, sp = p && m.sprintId ? (p.sprints || []).find(x => x.id === m.sprintId) : null;
-      return `<div class="bub ${m.role}">${m.images ? `<span class="imgtag">${svg('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>')} ${m.images} image${m.images === 1 ? '' : 's'}</span>` : ''}${format(m.text) || (asks ? 'A few quick questions first:' : plan ? 'Here is my plan:' : '')}${asks ? askCard(m, asks, scope) : ''}${plan ? `<ol class="steps">${plan.map(s => `<li>${esc(typeof s === 'string' ? s : s.title || JSON.stringify(s))}</li>`).join('')}</ol><div class="line">${p ? btn('Make it a sprint', 'to-sprint', `data-p="${p.id}"`, 'p') : ''}${btn(p ? 'Do it now as one job' : 'Start', 'start', `data-scope="${scope}"`, p ? 'g' : 'p')}<span class="meta">${p ? 'A sprint builds, tests and reviews each step, then you merge.' : ''}</span></div>` : ''}${job ? jobLine(p, job) : ''}${sp ? `<div class="spadd"><div class="col grow"><b>${esc(sp.name)}</b><span class="sm muted">Added to the sprint board · ${sp.tasks.length} task${sp.tasks.length === 1 ? '' : 's'} · ${esc(sprintStatus(sp)[1])}</span></div>${btn('Open sprint', 'go', `data-v="board" data-p="${p.id}" data-job="${sp.id}"`, 'p sm')}</div>` : m.sprintId ? '<div class="meta">Sprint removed from the board.</div>' : ''}</div>`;
+      return `<div class="bub ${m.role}">${m.images ? `<span class="imgtag">${svg('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>')} ${m.images} image${m.images === 1 ? '' : 's'}</span>` : ''}${format(m.text) || (asks ? 'A few quick questions first:' : plan ? 'Here is my plan:' : '')}${asks ? askCard(m, asks, scope) : ''}${plan ? `<ol class="steps">${plan.map(s => `<li>${esc(typeof s === 'string' ? s : s.title || JSON.stringify(s))}</li>`).join('')}</ol><div class="line">${p ? btn('Make it a sprint', 'to-sprint', `data-p="${p.id}"`, 'p') : ''}${btn(p ? 'Do it now as one job' : 'Start', 'start', `data-scope="${scope}"`, p ? 'g' : 'p')}<span class="meta">${p ? 'A sprint builds, tests and reviews each step, then you merge.' : ''}</span></div>` : ''}${job ? jobLine(p, job) : ''}${p && m.role === 'assistant' && commitsIn(m.text) ? commitCard(p, m) : ''}${sp ? `<div class="spadd"><div class="col grow"><b>${esc(sp.name)}</b><span class="sm muted">Added to the sprint board · ${sp.tasks.length} task${sp.tasks.length === 1 ? '' : 's'} · ${esc(sprintStatus(sp)[1])}</span></div>${btn('Open sprint', 'go', `data-v="board" data-p="${p.id}" data-job="${sp.id}"`, 'p sm')}</div>` : m.sprintId ? '<div class="meta">Sprint removed from the board.</div>' : ''}</div>`;
     }).join('');
+  }
+  // Commits the chat proposed (```justcode-commit [{message, files}]): a card that opens the Commit dialog filled in.
+  function commitsIn(text) {
+    const b = /```justcode-commit\s*([\s\S]*?)```/.exec(text || ''); if (!b) return null;
+    try { const v = JSON.parse(b[1]); return Array.isArray(v) && v.length ? v.filter(x => x && typeof x.message === 'string' && Array.isArray(x.files)) : null; } catch { return null; }
+  }
+  function commitCard(p, m) {
+    const gs = commitsIn(m.text);
+    return `<div class="spadd"><div class="col grow"><b>${gs.length === 1 ? esc(gs[0].message.split('\n')[0]) : `${gs.length} commits proposed`}</b><span class="sm muted">${gs.length > 1 ? gs.map(x => esc(x.message.split('\n')[0])).join(' · ') : `${gs[0].files.length} file${gs[0].files.length === 1 ? '' : 's'}`}</span></div>${btn('Commit…', 'git-commit', `data-p="${p.id}" data-m="${m.id}"`, 'p sm')}</div>`;
+  }
+  async function commitDialog(p, msgId) {
+    const st = await command('git.status', {}, p.id), files = st.files || [];
+    if (!files.length) { toast('Nothing to commit: no changed files.'); return; }
+    const m = msgId && p.talk.messages.find(x => x.id === msgId), proposed = (m && commitsIn(m.text)) || [];
+    const groups = proposed.length ? proposed.map(x => ({ message: x.message, files: x.files })) : [{ message: '', files: files.map(f => f.path) }];
+    const owner = path => groups.findIndex(gr => gr.files.some(f => f === path || path.startsWith(f.replace(/\/?$/, '/'))));
+    const code = c => ({ M: 'changed', A: 'new', '??': 'new', D: 'deleted', R: 'renamed' }[c] || c);
+    const opts = cur => groups.map((_, i) => `<option value="${i}" ${cur === i ? 'selected' : ''}>${groups.length === 1 ? 'Commit' : `Commit ${i + 1}`}</option>`).join('') + `<option value="-1" ${cur === -1 ? 'selected' : ''}>Leave out</option>`;
+    const msgs = groups.map((gr, i) => `<label for="f-msg-${i}">${groups.length === 1 ? 'Message' : `Commit ${i + 1} message`}</label><textarea class="inp" id="f-msg-${i}" name="msg-${i}" rows="2" placeholder="What changed and why">${esc(gr.message)}</textarea>`).join('');
+    const rows = files.map((f, k) => `<div class="cfile"><span class="chip">${esc(code(f.code))}</span><span class="mono grow ell" title="${esc(f.path)}">${esc(f.path)}</span><select class="inp sel" name="file-${k}" aria-label="Commit for ${esc(f.path)}">${opts(owner(f.path))}</select></div>`).join('');
+    const ahead = st.ahead ? `<p class="sm muted">${st.ahead} earlier commit${st.ahead === 1 ? '' : 's'} not pushed yet. Push after committing with the Push button.</p>` : '';
+    dialog(`Commit on ${st.branch}`, `${msgs}<b class="sm">${files.length} changed file${files.length === 1 ? '' : 's'}</b><div class="cfiles">${rows}</div>${proposed.length ? '<p class="sm muted">Filled in from Claude\'s proposal. Check the messages and files.</p>' : ''}${ahead}<p class="sm muted">Only the files picked here are committed. Nothing is pushed.</p>`,
+      async fd => {
+        const out = groups.map((_, i) => ({ message: String(fd.get('msg-' + i) || ''), files: files.filter((f, k) => fd.get('file-' + k) === String(i)).map(f => f.path) })).filter(x => x.files.length);
+        const r = await command('git.commit', { groups: out }, p.id);
+        toast(`${r.commits.length} commit${r.commits.length === 1 ? '' : 's'} made on ${st.branch}.`);
+      }, groups.length > 1 ? `Make ${groups.length} commits` : 'Commit');
   }
   // Background work Claude started (a test run, an agent) that outlives its reply.
   const bgOf = key => (state.work.background || []).find(x => x.id === key);
@@ -503,6 +530,8 @@
     const head = `<div class="phead">${backBtn()}<div class="col grow"><h2>${esc(p.name)}</h2><span class="row sm muted">${branchTag(p)}<span class="mono hide-m ell">${esc(p.root)}</span></span></div>
       ${btn('+ <span class="hide-m">New sprint</span>', 'sprint-new', `data-p="${p.id}" aria-label="New sprint"`, 'p')}
       ${btn(`▶<span class="hide-m">${app?.state === 'running' ? ' App running' : ' Run app'}</span>`, 'go', `data-v="run" data-p="${p.id}" aria-label="${app?.state === 'running' ? 'App running' : 'Run app'}"`)}
+      ${p.git?.changed ? btn(`<span class="hide-m">Commit</span> <span class="cnt0">${p.git.changed}</span>`, 'git-commit', `data-p="${p.id}" aria-label="Commit ${p.git.changed} changed files" title="${p.git.changed} changed file${p.git.changed === 1 ? '' : 's'} not committed"`) : ''}
+      ${p.git?.ahead ? btn(`↑<span class="hide-m"> Push</span> <span class="cnt0">${p.git.ahead}</span>`, 'git-push', `data-p="${p.id}" aria-label="Push ${p.git.ahead} commits" title="${p.git.ahead} commit${p.git.ahead === 1 ? '' : 's'} not pushed"`) : ''}
       ${p.jobs.length ? btn(`<span class="hide-m">Changes</span>${r ? ` <span class="cnt">${r}</span>` : ''}`, 'go', `data-v="changes" data-p="${p.id}" aria-label="Changes"`) : ''}
       <button type="button" class="btn ${drawerOpen ? 'on' : ''}" data-act="drawer" aria-expanded="${drawerOpen}" aria-label="Quick chat">💬<span class="hide-m"> Chat</span>${chatBusy ? ' <span class="spin sm"></span>' : u ? ` <span class="cnt">${u}</span>` : ''}</button>
       <button type="button" class="btn g" data-act="settings" data-p="${p.id}" aria-label="Project settings">⋯</button></div>`;
@@ -764,6 +793,13 @@
       if (act === 'add-root') { await addRoot(d.root); return; }
       if (act === 'phone') { await phonePanel(); return; }
       if (act === 'phone-on' || act === 'phone-off' || act === 'phone-link') { await phonePanel(act.slice(6)); return; }
+      if (act === 'git-commit') { await commitDialog(P(d.p), d.m); return; }
+      if (act === 'git-push') {
+        const p = P(d.p), st = await command('git.status', {}, p.id);
+        if (!st.ahead) { toast('Nothing to push.'); return; }
+        if (!await ask(`Push ${st.ahead} commit${st.ahead === 1 ? '' : 's'}?`, `<ul><li>Sends <span class="mono">${esc(st.branch)}</span> to ${st.upstream ? `<span class="mono">${esc(st.upstream)}</span>` : 'origin (first push of this branch)'}.</li>${st.files.length ? `<li>${st.files.length} changed file${st.files.length === 1 ? '' : 's'} not committed stay here.</li>` : ''}<li>Others with access to the remote will see them.</li></ul>`, 'Push')) return;
+        if (b) b.disabled = true; const r = await command('git.push', {}, p.id); toast(`Pushed ${r.pushed} commit${r.pushed === 1 ? '' : 's'} on ${r.branch}.`); return;
+      }
       if (act === 'settings') {
         const p = P(d.p);
         dialog(`${p.name} settings`, field('name', 'Name', p.name) + field('model', 'Chat model', p.model, 'sonnet') + `<label for="f-effort">Effort</label><select class="inp" id="f-effort" name="effort">${['', 'low', 'medium', 'high', 'xhigh', 'max'].map(x => `<option value="${x}" ${p.effort === x ? 'selected' : ''}>${x || 'model default'}</option>`).join('')}</select>` + field('checks', 'Tests to run after each change (auto, or one command per line)', p.checks),
