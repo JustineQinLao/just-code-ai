@@ -549,13 +549,13 @@ test('Commit makes one commit per group with only its files; Push sends them, fi
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('suggested commit messages keep only changed files, each once; files left out join the last commit', async () => {
-  const { parseSuggestion } = await import('../control-git');
-  const files = ['a.ts', 'b.ts', 'docs/x.md'].map(p => ({ path: p, code: 'M' }));
-  const text = 'Here:\n```json\n[{"message":"Docs: add x","files":["docs/x.md","nope.md"]},{"message":"Fix a","files":["a.ts","docs/x.md"]}]\n```';
-  assert.deepEqual(parseSuggestion(text, files), [{ message: 'Docs: add x', files: ['docs/x.md'] }, { message: 'Fix a', files: ['a.ts', 'b.ts'] }]);
-  assert.deepEqual(parseSuggestion('[{"message":"All","files":["a.ts"]}]', files), [{ message: 'All', files: ['a.ts', 'b.ts', 'docs/x.md'] }]);
-  assert.deepEqual(parseSuggestion('sorry, no', files), []);
+test('the Commit button makes one commit of every changed file, with one compact message', async () => {
+  const { oneCommit } = await import('../control-git');
+  const files = ['a.ts', 'b.ts', 'docs/x.md'].map(p => ({ path: p, code: 'M' })), all = ['a.ts', 'b.ts', 'docs/x.md'];
+  assert.deepEqual(oneCommit('feat: add x\n\n- docs for x\n- fix a', files), [{ message: 'feat: add x\n\n- docs for x\n- fix a', files: all }]);
+  assert.deepEqual(oneCommit('```\nfix: a\n```', files), [{ message: 'fix: a', files: all }]);
+  assert.deepEqual(oneCommit('[{"message":"Docs: add x","files":["docs/x.md"]},{"message":"Fix a","files":["a.ts"]}]', files), [{ message: 'Docs: add x\n\nFix a', files: all }]);
+  assert.deepEqual(oneCommit('  ', files), []);
 });
 
 test('sprints in different projects run at the same time; sprints in one project take turns', async () => {

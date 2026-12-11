@@ -165,18 +165,18 @@
   async function commitDialog(p, msgId, again) {
     const st = again ? commitDraft.st : await command('git.status', {}, p.id), files = st.files || [];
     if (!files.length) { toast('Nothing to commit: no changed files.'); return; }
-    // Haiku always writes the messages (cheap); a list from an older chat reply is only used when one was given.
-    const m = msgId && p.talk.messages.find(x => x.id === msgId), proposed = again ? commitDraft.proposed : (m && commitsIn(m.text)) || [];
+    // One commit of every changed file, its message written by Haiku (cheap). You can still split with + Add commit.
+    const proposed = again ? commitDraft.proposed : [];
     const groups = again ? commitDraft.groups : proposed.length ? proposed.map(x => ({ message: x.message, files: x.files })) : [{ message: '', files: files.map(f => f.path) }];
     const writing = !again && !proposed.length;
     if (!again) commitDraft = { p, st, groups, proposed, writing };
     const owner = path => groups.findIndex(gr => gr.files.some(f => f === path || path.startsWith(f.replace(/\/?$/, '/'))));
     const code = c => ({ M: 'changed', A: 'new', '??': 'new', D: 'deleted', R: 'renamed' }[c] || c);
     const opts = cur => groups.map((_, i) => `<option value="${i}" ${cur === i ? 'selected' : ''}>${groups.length === 1 ? 'Commit' : `Commit ${i + 1}`}</option>`).join('') + `<option value="-1" ${cur === -1 ? 'selected' : ''}>Leave out</option>`;
-    const msgs = groups.map((gr, i) => `<label for="f-msg-${i}">${groups.length === 1 ? 'Message' : `Commit ${i + 1} message`}</label><textarea class="inp" id="f-msg-${i}" name="msg-${i}" rows="2" placeholder="${commitDraft.writing ? 'Claude is writing the message…' : 'What changed and why'}">${esc(gr.message)}</textarea>`).join('');
+    const msgs = groups.map((gr, i) => `<label for="f-msg-${i}">${groups.length === 1 ? 'Message' : `Commit ${i + 1} message`}</label><textarea class="inp" id="f-msg-${i}" name="msg-${i}" rows="${groups.length === 1 ? 6 : 3}" placeholder="${commitDraft.writing ? 'Claude is writing the message…' : 'What changed and why'}">${esc(gr.message)}</textarea>`).join('');
     const rows = files.map((f, k) => `<div class="cfile"><span class="chip">${esc(code(f.code))}</span><span class="mono grow ell" title="${esc(f.path)}">${esc(f.path)}</span><select class="inp sel" name="file-${k}" aria-label="Commit for ${esc(f.path)}">${opts(owner(f.path))}</select></div>`).join('');
     const ahead = st.ahead ? `<p class="sm muted">${st.ahead} earlier commit${st.ahead === 1 ? '' : 's'} not pushed yet. Push after committing with the Push button.</p>` : '';
-    dialog(`Commit on ${st.branch}`, `${msgs}<b class="sm">${files.length} changed file${files.length === 1 ? '' : 's'}</b><div class="cfiles">${rows}</div>${commitDraft.writing ? '<p class="sm muted"><span class="spin sm"></span> Claude is writing the messages from your changes…</p>' : proposed.length ? '<p class="sm muted">Filled in by Claude. Check the messages and files.</p>' : ''}${ahead}<p class="sm muted">Only the files picked here are committed. Nothing is pushed.</p>`,
+    dialog(`Commit on ${st.branch}`, `${msgs}<b class="sm">${files.length} changed file${files.length === 1 ? '' : 's'}</b><div class="cfiles">${rows}</div>${commitDraft.writing ? '<p class="sm muted"><span class="spin sm"></span> Claude is writing the message from your changes…</p>' : proposed.length ? '<p class="sm muted">Filled in by Claude. Check the messages and files.</p>' : ''}${ahead}<p class="sm muted">Only the files picked here are committed. Nothing is pushed.</p>`,
       async fd => {
         const out = groups.map((_, i) => ({ message: String(fd.get('msg-' + i) || ''), files: files.filter((f, k) => fd.get('file-' + k) === String(i)).map(f => f.path) })).filter(x => x.files.length);
         const r = await command('git.commit', { groups: out }, p.id);

@@ -71,15 +71,11 @@ export async function commitContext(root: string, files: Changed[], cap = 14_000
 }
 // Claude's answer: a JSON array of { message, files }. Only changed files are kept, each in one commit; files Claude
 // left out go into the last commit, so nothing changed is silently dropped.
-export function parseSuggestion(text: string, files: Changed[]): CommitGroup[] {
-  const raw = /```(?:json)?\s*([\s\S]*?)```/.exec(text)?.[1] ?? text.slice(text.indexOf('['), text.lastIndexOf(']') + 1);
-  let v: any; try { v = JSON.parse(raw); } catch { return []; }
-  if (!Array.isArray(v)) return [];
-  const known = new Set(files.map(f => f.path)), used = new Set<string>();
-  const out = v.filter(x => x && typeof x.message === 'string' && x.message.trim() && Array.isArray(x.files)).slice(0, 6)
-    .map(x => ({ message: String(x.message).trim().slice(0, 2000), files: (x.files as unknown[]).map(String).filter(f => known.has(f) && !used.has(f) && used.add(f)) }))
-    .filter(x => x.files.length);
-  const rest = files.map(f => f.path).filter(f => !used.has(f));
-  if (out.length && rest.length) out[out.length - 1].files.push(...rest);
-  return out;
+// The Commit button makes one commit of every changed file: one message, compact, easy to track.
+export function oneCommit(text: string, files: Changed[]): CommitGroup[] {
+  let m = (/```[a-z]*\s*([\s\S]*?)```/.exec(text)?.[1] ?? text).trim();
+  // A model that answers in the old JSON shape anyway: keep its messages, as one.
+  if (/^[\[{]/.test(m)) { try { const v = JSON.parse(m); m = (Array.isArray(v) ? v : [v]).map((x: any) => String(x?.message ?? '').trim()).filter(Boolean).join('\n\n'); } catch { /* plain text */ } }
+  m = m.replace(/^(commit message|message):\s*/i, '').trim();
+  return m && files.length ? [{ message: m.slice(0, 2000), files: files.map(f => f.path) }] : [];
 }

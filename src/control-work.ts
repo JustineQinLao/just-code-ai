@@ -6,7 +6,7 @@ import * as dns from 'dns';
 import * as os from 'os';
 import { spawn, execFile, ChildProcess } from 'child_process';
 import { runPlans, RunPlan } from './control-run';
-import { changedFiles, commitContext, parseSuggestion, CommitGroup } from './control-git';
+import { changedFiles, commitContext, oneCommit, CommitGroup } from './control-git';
 import { Session, SessionOptions, TurnEnd, Answer, PromptImage } from './session';
 import { claudeBin, claudeEnv, sessionExists, setupChangedSince } from './claude';
 import { ControlStore, ControlProject, Talk, Job, uid, sprintFromText, archiveChat, effortFor } from './control-store';
@@ -408,12 +408,12 @@ export class ControlWork {
     const bin = this.deps.bin?.() ?? claudeBin(''); if (!bin) return [];
     const c = await commitContext(p.root, files), last = [...p.talk.messages].reverse().find(m => m.role === 'assistant')?.text.slice(0, 3000) ?? '';
     const prompt = [
-      'Write git commit messages for these uncommitted changes. Group the files into 1 to 4 logical commits (one commit is fine when it is one piece of work).',
-      'Reply with only a JSON array: [{"message":"subject line, then a blank line and a short body if useful","files":["path", ...]}]. Every file goes in exactly one commit. Use the paths exactly as listed.',
-      'Follow the style of the recent subjects (prefixes, tense, length). Say what changed and why, plainly. No co-author or tool lines.',
+      'Write ONE git commit message that covers all of these uncommitted changes. Keep it compact and easy to scan.',
+      'Format: a subject line under 72 characters, then a blank line, then 2 to 6 short lines starting with "- ", one per area of change. Nothing else: no code fences, no quotes, no preamble.',
+      'Follow the style of the recent subjects (prefixes, tense). Say what changed and why, plainly. No co-author or tool lines.',
       `Changed files:\n${files.map(f => `${f.code} ${f.path}`).join('\n')}`,
       `Recent subjects:\n${c.subjects || '(none)'}`,
-      last ? `The assistant's last chat reply (it may name how to split the commits):\n${last}` : '',
+      last ? `The assistant's last chat reply (context for why):\n${last}` : '',
       `Stat:\n${c.stat}`, `Diff:\n${c.diff}`,
     ].filter(Boolean).join('\n\n');
     const session: AgentSession = (this.deps.makeSession ?? ((x: SessionOptions) => new Session(x)))({
@@ -427,7 +427,7 @@ export class ControlWork {
         session.on('exit', (e?: string) => { clearTimeout(t); reject(new Error(e || 'stopped')); });
         session.start(prompt).catch(reject);
       });
-      return parseSuggestion(text, files);
+      return oneCommit(text, files);
     } catch { return []; } finally { session.kill(); }
   }
 
