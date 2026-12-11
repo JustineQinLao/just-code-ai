@@ -137,6 +137,7 @@ test('local HTTP requires authentication and same-origin mutations; bootstrap is
   });
   try {
     const out=await request('/api/state');assert.equal(out.status,401);assert.ok(JSON.parse(out.body).command,'signed out: the page gets the command for a fresh link');assert.equal((await request('/')).status,200);
+    const ib=await request('/inbox.js');assert.equal(ib.status,200);assert.match(String(ib.headers['content-type']),/javascript/);assert.match(ib.body,/JCInbox/);
     assert.equal((await request('/api/state','GET',undefined,{host:'evil.example'})).status,403);
     const token=new URLSearchParams(new URL(server.link()).hash.slice(1)).get('connect');
     const origin=`http://127.0.0.1:${server.port}`;
@@ -492,6 +493,7 @@ test('every button on the control page reaches a handler', () => {
   const used = new Set([...s.matchAll(/data-act="([a-z0-9-]+)"/g), ...s.matchAll(/btn\([^,]+,\s*'([a-z0-9-]+)'/g), ...s.matchAll(/opt\('([a-z0-9-]+)'/g)].map(m => m[1]));
   const handled = new Set([...s.matchAll(/act === '([a-z0-9-]+)'/g)].map(m => m[1]));
   assert.deepEqual([...used].filter(a => !handled.has(a)), [], 'buttons with no handler');
+  assert.doesNotMatch(s, /viewWaiting/, 'the Waiting page is gone: the Overview has the inbox');
   // Sprint and task actions are only routed to sprintAction by their prefix.
   const start = s.indexOf('async function sprintAction('), body = s.slice(start, s.indexOf('\n  }\n', start));
   const inSprint = [...body.matchAll(/act === '([a-z0-9-]+)'/g)].map(m => m[1]);

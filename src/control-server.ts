@@ -84,7 +84,7 @@ export async function startControlServer(service: ControlService, port: number, 
   }
 
   const files: Record<string, [string, string]> = {
-    '/': ['control.html', 'text/html'], '/control.js': ['control.js', 'text/javascript'],
+    '/': ['control.html', 'text/html'], '/control.js': ['control.js', 'text/javascript'], '/inbox.js': ['inbox.js', 'text/javascript'],
     '/control.css': ['control.css', 'text/css'], '/icon.svg': ['icon.svg', 'image/svg+xml'],
   };
   function handler(door: Door) {
