@@ -60,7 +60,18 @@ Press **?** on the board for the full guide.
 
 ## Local control center (browser)
 
-One page for all your projects, served on your computer.
+One page for all your projects, served on your computer. The home page is the **Overview**:
+
+![The control center Overview: one Needs you inbox, project cards and Running now](.github/readme/overview.png)
+
+- **Needs you:** every permission prompt, question, ready change and stuck sprint from every project's chat and
+  sprints, oldest first. Answer in place; there is no need to open the project. Risky or unclear commands (like
+  `rm -rf` or `sudo`) need a second click on **Yes, run it**. Each answer shows Sending… and the real outcome.
+- **Projects:** each card shows the chat and the sprint on their own lines, so a waiting chat never hides a
+  running sprint.
+- **Running now:** every live chat, sprint and background task, with **Stop**, **Pause** and **Open**.
+- **Ask about all projects:** a read-only Main chat drawer in the top bar, on every page.
+- While the page reconnects, the answer buttons are off, so you never answer something that already changed.
 
 **Start it:** run **JustCode: Open Local Control Center**, or from a source checkout `node out/cli.js start`
 (also `status`, `stop` and `open`). It listens only on `127.0.0.1:7979`; change the port with `--port`.
