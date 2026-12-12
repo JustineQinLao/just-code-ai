@@ -597,3 +597,25 @@ test('"Allow everything" on a project also stops permission prompts while its sp
     assert.match(build.guard!('Bash', { command: 'git commit -m x' }) ?? '', /JustCode owns Git/, 'the guard still applies');
   } finally { await service.close(); f.clean(); }
 });
+
+test('projects can be reordered and hidden, and both are kept after a restart', async () => {
+  const fs3 = [await fixture(), await fixture(), await fixture()], dir = path.join(fs3[0].dir, 'state');
+  let service = new ControlService(dir);
+  try {
+    const ps = []; for (const f of fs3) ps.push(await project(service, f.root));
+    const names = () => service.snapshot().projects.map((p: any) => p.name + (p.hidden ? '*' : ''));
+    const [a, b, c] = ps;
+    await service.command({ commandId: uid(), type: 'project.order', payload: { ids: [c.id, a.id, b.id] } });
+    assert.deepEqual(service.snapshot().projects.map((p: any) => p.id), [c.id, a.id, b.id]);
+    await assert.rejects(service.command({ commandId: uid(), type: 'project.order', payload: { ids: [a.id, b.id] } }), /every project/);
+    await assert.rejects(service.command({ commandId: uid(), type: 'project.order', payload: { ids: [a.id, a.id, b.id] } }), /every project/);
+    await service.command({ commandId: uid(), type: 'project.hide', projectId: a.id, payload: { hidden: true } });
+    assert.equal((service.snapshot().projects.find((p: any) => p.id === a.id) as any).hidden, true);
+    await service.close(); service = new ControlService(dir);
+    assert.deepEqual(service.snapshot().projects.map((p: any) => p.id), [c.id, a.id, b.id], 'order kept');
+    assert.equal((service.snapshot().projects.find((p: any) => p.id === a.id) as any).hidden, true, 'hidden kept');
+    await service.command({ commandId: uid(), type: 'project.hide', projectId: a.id, payload: { hidden: false } });
+    assert.ok(!(service.snapshot().projects.find((p: any) => p.id === a.id) as any).hidden);
+    void names;
+  } finally { await service.close(); fs3.forEach(f => f.clean()); }
+});

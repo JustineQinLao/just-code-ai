@@ -154,6 +154,25 @@ const EXERCISE = `async () => {
   n = sent(); label(rr('Price tiers'), 'Pause').click(); await wait(150); must(sent() === n + 1 && commands[n].type === 'sprint.pause' && commands[n].sprintId === 's1', 'Pause: ' + JSON.stringify(commands.slice(n)));
   window.holdState = true; window.stream.onerror(); await wait(100); must([...document.querySelectorAll('#running button')].filter(b => ['Stop', 'Pause'].includes(b.innerText.trim())).every(b => b.disabled), 'Stop/Pause not off while reconnecting');
   window.holdState = false; push(); await wait(100);
+  // Arrange: move a project up or down, drag it, hide and show it; hidden projects keep their waiting items (D15).
+  await nav(location.pathname); window.holdState = false;
+  document.querySelector('#main [data-act="arrange"]').click(); await wait(100);
+  const downBtn = [...document.querySelectorAll('.pcard')].find(c => c.innerText.includes('Kaha'))?.querySelector('[data-act="proj-move"][data-dir="down"]');
+  n = sent(); downBtn.click(); await wait(150);
+  must(sent() === n + 1 && commands[n].type === 'project.order' && commands[n].payload.ids.join() === ['wifi', 'kaha', 'salon'].join(), 'move down: ' + JSON.stringify(commands.slice(n)));
+  const [dA, dB] = [...document.querySelectorAll('.pcard[draggable="true"]')]; n = sent();
+  const dt = new DataTransfer(); dA.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt })); dB.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt })); dB.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt })); await wait(150);
+  must(sent() === n + 1 && commands[n].type === 'project.order' && commands[n].payload.ids.join() === ['wifi', 'kaha', 'salon'].join(), 'drag: ' + JSON.stringify(commands.slice(n)));
+  n = sent(); [...document.querySelectorAll('.pcard')].find(c => c.innerText.includes('Wifi'))?.querySelector('[data-act="proj-hide"]').click(); await wait(150);
+  must(sent() === n + 1 && commands[n].type === 'project.hide' && commands[n].projectId === 'wifi' && commands[n].payload.hidden === true, 'hide: ' + JSON.stringify(commands.slice(n)));
+  STATE.projects.find(x => x.id === 'wifi').hidden = true; push(); await wait(150);
+  must(![...document.querySelectorAll('.pcard')].some(c => c.innerText.includes('Wifi ops')), 'hidden project still has a card');
+  must(![...document.querySelectorAll('#rail .prail')].some(r => r.innerText.includes('Wifi ops') && !r.closest('details')), 'hidden project still in the sidebar');
+  must(!!cardOf('Plan ready'), 'hidden project lost its Needs you item');
+  must(/Hidden \\(1\\)/.test(page().innerText.replace(/\\s+/g, ' ')) || page().innerText.includes('Hidden (1)'), 'no Hidden (1) fold');
+  document.querySelector('#main details.idlebox').open = true; n = sent(); label(document.querySelector('#main details.idlebox'), 'Show').click(); await wait(150);
+  must(sent() === n + 1 && commands[n].type === 'project.hide' && commands[n].payload.hidden === false, 'show: ' + JSON.stringify(commands.slice(n)));
+  STATE.projects.find(x => x.id === 'wifi').hidden = false; document.querySelector('#main [data-act="arrange"]').click(); push(); await wait(100);
   // Twelve idle projects fold under Idle (12) once there are more than 8 (T8).
   for (let i = 0; i < 12; i++) STATE.projects.push({ ...STATE.projects[0], id: 'idle' + i, name: 'Idle ' + i, sprints: [], jobs: [], talk: { messages: [], contextTokens: 0, past: [] } });
   push(); await wait(150); out.idle = document.querySelector('.idlebox summary')?.innerText; must((out.idle || '').includes('Idle (12)'), 'no Idle (12): ' + out.idle);

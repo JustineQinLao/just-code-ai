@@ -149,6 +149,12 @@ export class ControlService {
   }
   private async dispatch(c: ControlCommand): Promise<unknown> {
     const v = c.payload ?? {};
+    // The project list order, shared by every device: the array order is the order.
+    if (c.type === 'project.order') {
+      const ids: unknown = v.ids, have = this.store.data.projects;
+      if (!Array.isArray(ids) || ids.length !== have.length || new Set(ids).size !== ids.length || !ids.every(id => have.some(p => p.id === id))) throw new Error('Send every project exactly once.');
+      this.store.data.projects = (ids as string[]).map(id => have.find(p => p.id === id)!); this.store.save(); return;
+    }
     if (c.type === 'project.add') {
       const root = realDir(v.root);
       if (!fs.statSync(root).isDirectory() || !await g.isRepo(root) || !await g.hasCommits(root)) throw new Error('Choose an existing Git repository with an initial commit. Registration does not initialize or commit files.');
@@ -215,6 +221,7 @@ export class ControlService {
       this.work.stopApp(p.id); this.store.data.projects = this.store.data.projects.filter(x => x.id !== p.id); this.store.save(); return;
     }
     if (c.type === 'project.visit') { p.lastVisited = Math.min(Number(v.sequence) || 0, this.store.data.sequence); this.store.save(); return; }
+    if (c.type === 'project.hide') { p.hidden = v.hidden === true || undefined; this.store.save(); return; }
     if (c.type === 'project.pin') { p.pinned = !p.pinned; this.store.save(); return; }
     if (c.type === 'project.files') {
       // For @ mentions in the chat: tracked and new files, as Git sees them (ignored ones and .justcode left out).

@@ -60,6 +60,18 @@
     if (app?.state === 'running') return ['run', 'App running'];
     return ['', 'Idle'];
   }
+  // Project order and hiding are kept by the service, so every device shows the same list.
+  let arrange = false;
+  const visibleOnes = () => state.projects.filter(p => !p.hidden), hiddenOnes = () => state.projects.filter(p => p.hidden);
+  // The moved project takes the place of the target (drag, or the neighbour for up/down).
+  function reorder(id, targetId) {
+    const ids = state.projects.map(p => p.id), from = ids.indexOf(id), to = ids.indexOf(targetId);
+    if (from < 0 || to < 0 || from === to) return Promise.resolve();
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    return command('project.order', { ids });
+  }
+  const arrangeBtns = p => { const v = visibleOnes(), i = v.findIndex(x => x.id === p.id);
+    return `<span class="row arr">${btn('▲', 'proj-move', `data-p="${p.id}" data-dir="up" aria-label="Move ${esc(p.name)} up"${i <= 0 ? ' disabled' : ''}`, 'g icon')}${btn('▼', 'proj-move', `data-p="${p.id}" data-dir="down" aria-label="Move ${esc(p.name)} down"${i >= v.length - 1 ? ' disabled' : ''}`, 'g icon')}${btn('Hide', 'proj-hide', `data-p="${p.id}" data-hidden="1"`, 'g sm')}</span>`; };
   // A project's chat and its sprints each get their own line, so a waiting chat never hides a running sprint.
   // Kinds: need (waiting on you), busy (working), bad (stopped or failed), '' (idle).
   function chatLine(p) {
@@ -701,17 +713,19 @@
       ${items.length > 6 ? `<button type="button" class="btn ${inboxAll ? 'g' : ''}" data-act="inbox-all">${inboxAll ? 'Show fewer' : `Show all ${items.length}`}</button>` : ''}</section>`
       : `<section class="col" id="inbox" aria-label="Needs you"><h2>Needs you</h2><p class="muted">Nothing is waiting on you.</p></section>`;
     const pcard = p => {
+      const wrapAttr = arrange ? `draggable="true" data-pid="${p.id}"` : '';
       const n = items.filter(i => i.p?.id === p.id).length, live = runItems.filter(r => r.p?.id === p.id && r.kind !== 'paused').length, app = state.work.apps[p.id]?.state === 'running';
       const at = Math.max(0, ...p.talk.messages.map(m => m.at || 0)), ago = at ? JCI.age(at) : '';
       const ln = ([k, t]) => `<span class="row sm pline"><span class="dot ${k}"></span><span class="${k === 'need' ? '' : 'muted'}">${esc(t)}</span></span>`;
-      return `<div class="card pcard"><div class="row between"><b class="pname">${esc(p.name)}</b>${app ? `<span class="row sm muted"><span class="dot run"></span>App running</span>` : ''}</div>
+      return `<div class="card pcard" ${wrapAttr}><div class="row between wrapf"><b class="pname">${esc(p.name)}</b>${arrange ? arrangeBtns(p) : ''}${!arrange && app ? `<span class="row sm muted"><span class="dot run"></span>App running</span>` : ''}</div>
         <span class="row wrapf sm muted">${branchTag(p)}<span class="tag">${p.permission === 'auto' ? 'Allow everything' : 'Ask first'}</span></span>${ln(chatLine(p))}${ln(sprintLine(p))}
         <span class="sm muted">${n ? `${n} waiting · ` : ''}${live ? `${live} running · ` : ''}${ago ? `last activity ${esc(ago)}${ago === 'just now' ? '' : ' ago'}` : 'no activity yet'}</span>
         <div class="row wrapf">${btn('Open', 'go', `data-v="board" data-p="${p.id}"`, 'g')}${btn('Chat', 'go', `data-v="chat" data-p="${p.id}"`, 'g')}${btn('Run app', 'go', `data-v="run" data-p="${p.id}"`, 'g')}</div></div>`;
     };
     // Needs you > working > stopped > ready > idle. With many projects the idle ones fold away.
-    const sorted = state.projects.map((p, i) => ({ p, i, r: rankOf(p), idle: rankOf(p) === 3 && !items.some(x => x.p?.id === p.id) })).sort((x, y) => x.r - y.r || x.i - y.i);
-    const active = state.projects.length > 8 ? sorted.filter(x => !x.idle) : sorted, idle = state.projects.length > 8 ? sorted.filter(x => x.idle) : [];
+    // Your order (Arrange) is the order. With more than 8 projects the idle ones fold away, unless you are arranging.
+    const vis = visibleOnes(), fold = vis.length > 8 && !arrange, sorted = vis.map(p => ({ p, idle: fold && rankOf(p) === 3 && !items.some(x => x.p?.id === p.id) }));
+    const active = sorted.filter(x => !x.idle), idle = sorted.filter(x => x.idle);
     const cards = active.map(x => pcard(x.p)).join('') + (idle.length ? `<details data-keep="idle" class="idlebox"><summary><b>Idle (${idle.length})</b></summary><div class="col">${idle.map(x => pcard(x.p)).join('')}</div></details>` : '') || '<p class="muted">No projects yet. Add one to start.</p>';
     const runRow = r => {
       const key = r.kind === 'chat' ? r.key : '', ctl = r.kind === 'chat' ? btn('Stop', 'stop', `data-key="${key}"`, 'g')
@@ -721,7 +735,7 @@
     };
     const running = `<section class="col" id="running" aria-label="Running now"><h2>Running now <span class="cnt0">${runItems.length}</span></h2>${runItems.length ? `<div class="col runlist">${runItems.map(runRow).join('')}</div><span class="sm muted">Stop keeps the chat's edits. Pause keeps the sprint's work; Resume carries on. Background tasks stop with their chat.</span>` : '<span class="muted">Nothing is running. Start a chat or a sprint in any project.</span>'}</section>`;
     return `<div class="page"><div class="wrap" style="max-width:1200px"><div class="col"><h1>Overview</h1><span class="muted">${state.projects.length} project${state.projects.length === 1 ? '' : 's'} · ${items.length} waiting on you · ${runItems.length} running</span></div>
-      <div class="ovgrid"><div class="col ovcol">${inbox}</div><div class="col ovcol"><section class="col"><h2>Projects</h2>${cards}<div class="row wrapf">${btn('＋ Add project', 'add-project', '', 'g')}<span class="show-m row wrapf">${btn('Main chat', 'go', 'data-v="main"', 'g')}${btn('Saved prompts', 'go', 'data-v="prompts"', 'g')}</span></div></section>${running}</div></div></div></div>`;
+      <div class="ovgrid"><div class="col ovcol">${inbox}</div><div class="col ovcol"><section class="col"><div class="row between"><h2>Projects</h2>${state.projects.length > 1 ? btn(arrange ? 'Done' : 'Arrange', 'arrange', `aria-pressed="${arrange}"`, arrange ? 'p sm' : 'g sm') : ''}</div>${cards}${hiddenOnes().length ? `<details data-keep="ovhid" class="idlebox"><summary><b>Hidden (${hiddenOnes().length})</b></summary><div class="col">${hiddenOnes().map(p => `<div class="card prow"><div class="col grow"><b>${esc(p.name)}</b><span class="sm muted">${esc(status(p)[1])}</span></div>${btn('Show', 'proj-hide', `data-p="${p.id}" data-hidden="0"`, 'g sm')}${btn('Open', 'go', `data-v="board" data-p="${p.id}"`, 'g sm')}</div>`).join('')}</div></details>` : ''}<div class="row wrapf">${btn('＋ Add project', 'add-project', '', 'g')}<span class="show-m row wrapf">${btn('Main chat', 'go', 'data-v="main"', 'g')}${btn('Saved prompts', 'go', 'data-v="prompts"', 'g')}</span></div></section>${running}</div></div></div></div>`;
   }
   function viewPrompts() {
     const scopeSel = (id, cur) => `<select class="inp" id="${id}" aria-label="Where it shows"><option value="">All projects</option>${state.projects.map(p => `<option value="${p.id}" ${cur === p.id ? 'selected' : ''}>Only ${esc(p.name)}</option>`).join('')}</select>`;
@@ -748,7 +762,8 @@
       <span class="dot ${online ? 'run' : 'bad'}" title="${online ? 'Connected to JustCode' : 'Reconnecting…'}"></span>`;
     const sel = route.v === 'home' ? 'home' : ['board', 'run', 'changes'].includes(route.v) ? route.p : '';
     $('#rail').innerHTML = `<button type="button" class="pitem ${sel === 'home' ? 'on' : ''}" data-act="go" data-v="home" aria-current="${sel === 'home'}">🏠<span class="grow"><span class="nm">Overview</span><span class="st">${w ? `${w} waiting on you` : 'All projects'}</span></span></button>
-      <div class="navg">Projects</div>${state.projects.map(p => { const [k, t] = status(p); return `<button type="button" class="pitem ${sel === p.id ? 'on' : ''}" data-act="go" data-v="board" data-p="${p.id}" aria-current="${sel === p.id}"><span class="dot ${k}"></span><span class="grow"><span class="nm">${esc(p.name)}</span><span class="st">${esc(t)}</span></span></button>`; }).join('')}
+      <div class="navg row between">Projects${state.projects.length > 1 ? `<button type="button" class="lnk sm" data-act="arrange" aria-pressed="${arrange}">${arrange ? 'Done' : 'Arrange'}</button>` : ''}</div>${visibleOnes().map(p => { const [k, t] = status(p); return `<div class="prail" ${arrange ? `draggable="true" data-pid="${p.id}"` : ''}><button type="button" class="pitem ${sel === p.id ? 'on' : ''}" data-act="go" data-v="board" data-p="${p.id}" aria-current="${sel === p.id}"><span class="dot ${k}"></span><span class="grow"><span class="nm">${esc(p.name)}</span><span class="st">${esc(t)}</span></span></button>${arrange ? arrangeBtns(p) : ''}</div>`; }).join('')}
+      ${hiddenOnes().length ? `<details data-keep="railhid" class="idlebox"><summary class="sm muted">Hidden (${hiddenOnes().length})</summary>${hiddenOnes().map(p => `<div class="prail"><span class="grow nm sm">${esc(p.name)}</span>${btn('Show', 'proj-hide', `data-p="${p.id}" data-hidden="0"`, 'g sm')}</div>`).join('')}</details>` : ''}
       <button type="button" class="pitem" data-act="add-project">＋<span class="nm">Add project</span></button>
       <div class="navg">More</div><button type="button" class="pitem" data-act="go" data-v="prompts">★<span class="nm">Saved prompts</span></button>`;
     const p = P(route.p);
@@ -895,6 +910,9 @@
     if (['allow', 'sprint-allow', 'q-send', 'allow-always'].includes(act)) b.closest('.qcard,.tcard,.card')?.querySelectorAll('button').forEach(x => { x.disabled = true; });
     try {
       if (act === 'go') { go(d.v, d.p || (['chat', 'board', 'run', 'changes', 'sprints'].includes(d.v) ? route.p : ''), d.job || ''); return; }
+      if (act === 'arrange') { arrange = !arrange; render(); return; }
+      if (act === 'proj-move') { const v = visibleOnes(), i = v.findIndex(x => x.id === d.p), t = v[i + (d.dir === 'up' ? -1 : 1)]; if (t) await reorder(d.p, t.id); return; }
+      if (act === 'proj-hide') { await command('project.hide', { hidden: d.hidden === '1' }, d.p); toast(d.hidden === '1' ? 'Hidden. Its waiting items still show in Needs you.' : 'Shown again.'); return; }
       if (act === 'main-toggle') { setMain(!mainOpen); return; }
       if (act === 'main-close') { setMain(false); return; }
       if (act === 'main-inbox') { mainOpen = false; localStorage.setItem('jc-main', '0'); go('waiting'); return; }
@@ -1036,6 +1054,12 @@
     if (e.key === 'Escape' && mainOpen && !menu && !$('#dialog').open && !slash) { setMain(false); return; }
     if (e.key === 'Escape' && drawerOpen && !menu && !$('#dialog').open && route.v === 'board') { setDrawer(false); return; }
     if (e.key === 'Escape' && menu) { const id = menu; menu = ''; render(); document.querySelector(`[data-act="perm-menu"][data-p="${id}"],[data-key="${id}"]`)?.focus(); return; } if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches('textarea.box')) { e.preventDefault(); e.target.form.requestSubmit(); } });
+  // Drag a project (while Arrange is on) onto another to take its place.
+  let dragId = '';
+  document.addEventListener('dragstart', e => { const t = e.target.closest?.('[data-pid]'); if (!t) return; dragId = t.dataset.pid; e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', dragId); } catch { /* ignore */ } t.classList.add('dragging'); });
+  document.addEventListener('dragend', () => { dragId = ''; document.querySelectorAll('.dragging,.dropto').forEach(x => x.classList.remove('dragging', 'dropto')); });
+  document.addEventListener('dragover', e => { const t = e.target.closest?.('[data-pid]'); if (!dragId || !t) return; e.preventDefault(); document.querySelectorAll('.dropto').forEach(x => x.classList.remove('dropto')); if (t.dataset.pid !== dragId) t.classList.add('dropto'); });
+  document.addEventListener('drop', async e => { const t = e.target.closest?.('[data-pid]'); if (!dragId || !t) return; e.preventDefault(); const from = dragId; dragId = ''; try { await reorder(from, t.dataset.pid); } catch (err) { toast(err.message); } });
   window.addEventListener('popstate', () => { parseHash(); render(true); });
   addEventListener('resize', () => render());
 

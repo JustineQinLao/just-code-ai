@@ -198,3 +198,6 @@ body.with-split #rail{width:220px}
 .mdrawer{width:min(420px,42vw)}.mdrawer .back{display:none}
 @media (max-width:760px){.mdrawer{width:auto}.mdrawer .back{display:inline-flex}}
 .mdwrap .ovgrid{grid-template-columns:minmax(0,1fr)}
+/* Arrange projects */
+.prail{display:flex;align-items:center;gap:4px}.prail .pitem{flex:1;min-width:0}.arr{gap:4px;flex:none}.btn.icon{padding:4px 8px;min-height:30px}
+[draggable="true"]{cursor:grab}.dragging{opacity:.5}.dropto{outline:2px dashed var(--primary);outline-offset:2px}

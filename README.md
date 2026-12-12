@@ -69,6 +69,7 @@ One page for all your projects, served on your computer. The home page is the **
   `rm -rf` or `sudo`) need a second click on **Yes, run it**. Each answer shows Sending… and the real outcome.
 - **Projects:** each card shows the chat and the sprint on their own lines, so a waiting chat never hides a
   running sprint.
+- **Arrange and hide:** press **Arrange** to reorder projects with drag, or ▲ ▼ buttons, in the sidebar and on the Overview. **Hide** takes a project off both; its waiting items still show in Needs you, and **Hidden (n)** shows it again. The order is kept by the service, so every device shows the same list.
 - **Running now:** every live chat, sprint and background task, with **Stop**, **Pause** and **Open**.
 - **Ask about all projects:** a read-only Main chat drawer in the top bar, on every page.
 - While the page reconnects, the answer buttons are off, so you never answer something that already changed.
