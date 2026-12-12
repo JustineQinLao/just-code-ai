@@ -14,6 +14,8 @@ export const lanIps = () => Object.values(os.networkInterfaces()).flat().filter(
 export interface ControlServer { port: number; link(): string; stop(): Promise<void> }
 export interface PhoneOptions { hours?: number; linkMs?: number; ips?: () => string[] }
 
+// Commands a phone cannot send: they add, remove or move projects, delete files, or switch on Allow everything.
+const computerOnly = new Set(['project.add', 'project.remove', 'project.relocate', 'project.cleanup']);
 // One door per audience. "local" listens on 127.0.0.1 only. "phone" listens on the Wi-Fi address only while
 // phone access is on: it has its own one-time links and sessions, and turning it off signs every phone out.
 // How to get a fresh sign-in link on this computer: the installed command when it is on PATH, otherwise this CLI by its path.
@@ -141,7 +143,10 @@ export async function startControlServer(service: ControlService, port: number, 
             if (body?.action === 'link') return send(res, 200, phoneStatus(!!phone));
             return send(res, 200, phoneStatus());
           }
-          if (url.pathname === '/api/command') return send(res, 200, await service.command(body));
+          if (url.pathname === '/api/command') {
+            if (door.name === 'phone' && (computerOnly.has(String(body?.type)) || (body?.type === 'project.permission' && body?.payload?.mode === 'auto'))) return send(res, 403, { error: 'Do this on the computer.' });
+            return send(res, 200, await service.command(body));
+          }
         }
         if (!authenticated) return denied();
         if (req.method === 'GET' && url.pathname === '/api/state') return send(res, 200, service.snapshot());

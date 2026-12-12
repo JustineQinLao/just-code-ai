@@ -126,7 +126,7 @@
       it.id = it.a ? it.a.id : it.j ? it.j.id : it.s ? `s:${it.s.id}:${it.s.state}` : `${it.kind}:${it.p?.id}:${m?.id}`;
       if (it.kind === 'sprint') it.stopped = stopped(it.s);
       if (!(it.id in seenAt)) seenAt[it.id] = loaded ? Date.now() : 0;
-      it.at = it.a?.at || (it.kind === 'error' && m?.at ? m.at : seenAt[it.id] || undefined);
+      it.at = it.a?.at || it.j?.updated || it.s?.updated || (m?.at && ['error', 'question', 'plan'].includes(it.kind) ? m.at : seenAt[it.id] || undefined);
     }
     return JCI.sort(out);
   }

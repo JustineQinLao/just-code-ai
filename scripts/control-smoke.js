@@ -16,7 +16,7 @@ const STATE = {
   main: { messages: [{ role: 'user', text: 'What is left?' }] },
   projects: [
     project('kaha', 'Kaha', { sprints: [sprint('s1', 'Price tiers', 'running', { tasks: [{ id: 's1-t1', title: 'Table', state: 'verified' }, { id: 's1-t2', title: 'Page', state: 'building' }] })] }),
-    project('wifi', 'Wifi ops', { jobs: [{ id: 'j1', request: 'Add a history page', state: 'ready', checks: [{ ok: true }] }], sprints: [sprint('s2', 'Branch posters', 'ready')],
+    project('wifi', 'Wifi ops', { jobs: [{ id: 'j1', request: 'Add a history page', state: 'ready', checks: [{ ok: true }], updated: now - 25 * min }], sprints: [sprint('s2', 'Branch posters', 'ready', { updated: now - 40 * min })],
       talk: talk([{ role: 'user', text: 'Plan the export' }, { role: 'assistant', text: 'Here is the plan.\n```justcode-plan\n["Read the data","Write the export"]\n```' }]) }),
     project('salon', 'Salon', { sprints: [sprint('s3', 'Deposit fix', 'blocked', { error: 'Tests still fail after 3 tries.' })],
       talk: talk([{ role: 'user', text: 'Fix the deposit' }, { role: 'error', text: 'Claude stopped: the tests keep failing.' }]) }),
@@ -122,6 +122,8 @@ const EXERCISE = `async () => {
   await nav('#v=waiting'); must(!!page().querySelector('#inbox'), 'back on #v=waiting: no inbox');
   expect('try again', await click('Stuck', 'Try again'), c => c.type === 'talk.send' && c.projectId === 'salon' && c.payload.text === 'Try again.');
   await nav('#v=waiting');
+  must(/40 min/.test(cardOf('Sprint ready to merge')?.innerText || ''), 'sprint wait time is not the server time: ' + (cardOf('Sprint ready to merge')?.innerText || '').slice(0, 120));
+  must(/25 min/.test(cardOf('Add a history page')?.innerText || ''), 'job wait time is not the server time');
   const open = label(cardOf('Sprint ready to merge'), 'Open sprint');
   if (must(!!open, 'no Open sprint on the ready sprint')) { open.click(); await wait(150); out.openSprint = location.hash; must(/p=wifi/.test(location.hash) && /job=s2/.test(location.hash), 'Open sprint went to ' + location.hash); }
   // Main chat is a read-only drawer from the top bar, on every page; #v=main opens the Overview with it (T9, T10, T23, T24).

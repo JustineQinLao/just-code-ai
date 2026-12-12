@@ -83,3 +83,22 @@ test('phone access never takes over a port another program listens on', async ()
     assert.notEqual(Number(new URL(on.url).port), server.port + 1, 'a busy port is skipped');
   } finally { other.close(); await server.stop(); service.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('phone door refuses computer-only commands (add, remove, move, cleanup, Allow everything) but still answers and controls work', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jc-phone-')), service = new ControlService(dir), bearer = 'd'.repeat(64);
+  const server = await startControlServer(service, 0, path.join(__dirname, '..', '..', 'media'), bearer, undefined, { ips: () => ['127.0.0.1'] });
+  try {
+    const L = { authorization: `Bearer ${bearer}` };
+    const u = new URL((await call(server.port, 'POST', '/api/phone', { action: 'on' }, L)).json.url), host = { host: u.host, origin: `http://${u.host}` };
+    const boot = await call(Number(u.port), 'POST', '/api/bootstrap', { token: u.hash.split('=')[1] }, host);
+    const phone = { ...host, cookie: boot.cookie! }, cmd = (type: string, payload: unknown = {}, h: Record<string, string> = phone, port = Number(u.port)) =>
+      call(port, 'POST', '/api/command', { commandId: `cmd-${Math.random().toString(36).slice(2, 12)}`, type, projectId: 'x', payload }, h);
+    for (const t of ['project.add', 'project.remove', 'project.relocate', 'project.cleanup']) {
+      const r = await cmd(t); assert.equal(r.status, 403, t); assert.match(r.json.error, /computer/i);
+    }
+    assert.equal((await cmd('project.permission', { mode: 'auto' })).status, 403, 'Allow everything is set on the computer');
+    assert.notEqual((await cmd('project.permission', { mode: 'ask' })).status, 403, 'a phone may make a project stricter');
+    assert.notEqual((await cmd('sprint.answer')).status, 403, 'answers still work from a phone');
+    assert.notEqual((await cmd('project.add', {}, L, server.port)).status, 403, 'the computer is not limited');
+  } finally { await server.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
