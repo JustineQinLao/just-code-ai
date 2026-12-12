@@ -60,6 +60,43 @@
     if (app?.state === 'running') return ['run', 'App running'];
     return ['', 'Idle'];
   }
+  // A project's chat and its sprints each get their own line, so a waiting chat never hides a running sprint.
+  // Kinds: need (waiting on you), busy (working), bad (stopped or failed), '' (idle).
+  function chatLine(p) {
+    const k = p.id + ':talk';
+    if (liveOf(k)?.asks.length) return ['need', 'Chat: Claude needs your OK'];
+    if (liveOf(k)) return ['busy', 'Chat: Claude is working…'];
+    if (bgOf(k)) return ['busy', 'Chat: running in the background…'];
+    if (!p.available) return ['bad', 'Folder not found'];
+    const r = ready(p).length, pend = pendingBlock(p.talk);
+    if (pend) return ['need', pend === 'ask' ? 'Chat: question for you' : 'Chat: plan ready, press Start'];
+    if (r) return ['need', `Chat: ${r} change${r > 1 ? 's' : ''} to approve`];
+    if (lastMsg(p.talk)?.role === 'error') return ['bad', 'Chat: something went wrong'];
+    return ['', 'Chat idle'];
+  }
+  const taskNo = s => { const n = s.tasks.length, done = s.tasks.filter(t => t.state === 'verified' || t.state === 'done').length; return `task ${Math.min(done + 1, n)} of ${n}`; };
+  function sprintLine(p) {
+    const sp = openSprints(p), name = s => s.name;
+    const a = sp.find(s => sprintLive(s).some(x => x.asks.length)); if (a) return ['need', `Sprint ${name(a)}: needs your OK`];
+    const r = sp.find(s => s.state === 'ready'); if (r) return ['need', `Sprint ${name(r)}: ready to merge`];
+    const run = sp.find(s => s.state === 'running' || s.state === 'queued'); if (run) return ['busy', `Sprint ${name(run)}: ${run.state === 'queued' ? 'queued' : taskNo(run)}`];
+    const st = sp.find(stopped); if (st) return ['bad', `Sprint ${name(st)}: stopped`];
+    const pa = sp.find(s => s.state === 'paused'); if (pa) return ['', `Sprint ${name(pa)}: paused`];
+    return ['', 'No sprint running'];
+  }
+  const RANK = { need: 0, busy: 1, bad: 2, '': 3 };
+  const rankOf = p => Math.min(RANK[chatLine(p)[0]], RANK[sprintLine(p)[0]]);
+  // Everything running now, across projects: chats, sprints, background tasks. Each carries its own exact key.
+  function runningItems() {
+    const out = [];
+    for (const x of state.work.live) { const pid = x.id.split(':')[0], p = P(pid); if (x.id !== 'main' && !p) continue; out.push({ kind: 'chat', key: x.id, p, title: p ? `${p.name} · Chat` : 'Main chat', detail: x.asks.length ? 'Waiting for your OK' : (x.steps[x.steps.length - 1] || 'Working…').slice(0, 120) }); }
+    for (const p of state.projects) for (const sp of openSprints(p)) {
+      if (sp.state === 'running' || sp.state === 'queued') out.push({ kind: 'sprint', p, s: sp, title: `${p.name} · ${sp.name}`, detail: sp.state === 'queued' ? 'Queued' : `Building ${taskNo(sp)}` });
+      else if (sp.state === 'paused' && !sp.error) out.push({ kind: 'paused', p, s: sp, title: `${p.name} · ${sp.name}`, detail: 'Paused, work kept' });
+    }
+    for (const b of state.work.background || []) { const p = P(b.id.split(':')[0]); if (p && b.tasks?.length) out.push({ kind: 'bg', p, title: `${p.name} · Background`, detail: b.tasks.map(t => t.description || t.name).join(', ').slice(0, 120), at: b.tasks[0].started }); }
+    return out;
+  }
   function waiting() {
     const out = [];
     for (const x of state.work.live) for (const a of x.asks) { const pid = x.id.split(':')[0]; out.push({ kind: 'ask', p: P(pid), key: x.id, a }); }
@@ -143,7 +180,7 @@
 
   /* ---------- pieces ---------- */
   // Buttons that act on a running chat or sprint are off until fresh status has arrived (never answer a stale card).
-  const LOCK = new Set(['allow', 'allow-yes', 'sprint-allow', 'allow-always', 'q-send', 'stop', 'sprint-pause', 'approve', 'undo', 'start']);
+  const LOCK = new Set(['allow', 'allow-yes', 'sprint-allow', 'allow-always', 'q-send', 'stop', 'sprint-pause', 'sprint-resume', 'approve', 'undo', 'start']);
   const btn = (label, act, data = '', cls = '') => `<button type="button" class="btn ${cls}" data-act="${act}" ${data}${!fresh && LOCK.has(act) ? ' disabled title="Reconnecting…"' : ''}>${label}</button>`;
   const chip = (k, t) => `<span class="chip ${k}">${esc(t)}</span>`;
   // Markdown as Claude writes it: headings, lists, tables, quotes, code, links. Everything is escaped first; only
@@ -653,15 +690,34 @@
   // The home page: everything waiting on you, across projects, then the projects.
   function viewHome() {
     const items = waiting(), shown = inboxAll ? items : items.slice(0, 6), blocked = items.filter(i => JCI.group(i) === 0).length;
-    const running = state.work.live.length + state.projects.reduce((n, p) => n + openSprints(p).filter(s => s.state === 'running').length, 0);
+    const runItems = runningItems();
     const groups = [['Claude is waiting', 0], ['Decisions', 1], ['Problems', 2]];
     const inbox = items.length ? `<section class="col" id="inbox" aria-label="Needs you"><div class="col"><h2>Needs you <span class="cnt0">${items.length}</span></h2><span class="sm muted">${blocked ? `${blocked} blocked, ` : ''}oldest first · answer here, no need to open the project</span></div>
       ${groups.map(([t, g]) => { const l = shown.filter(i => JCI.group(i) === g); return l.length ? `<div class="col igroup"><b class="sm muted">${t}</b>${l.map(inboxCard).join('')}</div>` : ''; }).join('')}
       ${items.length > 6 ? `<button type="button" class="btn ${inboxAll ? 'g' : ''}" data-act="inbox-all">${inboxAll ? 'Show fewer' : `Show all ${items.length}`}</button>` : ''}</section>`
       : `<section class="col" id="inbox" aria-label="Needs you"><h2>Needs you</h2><p class="muted">Nothing is waiting on you.</p></section>`;
-    const rows = state.projects.map(p => { const [k, t] = status(p); return `<div class="card prow"><span class="dot ${k}"></span><div class="col grow"><b>${esc(p.name)}</b><span class="sm muted">${esc(t)}</span></div>${btn('Open', 'go', `data-v="board" data-p="${p.id}"`, 'g')}</div>`; }).join('') || '<p class="muted">No projects yet. Add one to start.</p>';
-    return `<div class="page"><div class="wrap" style="max-width:1000px"><div class="col"><h1>Overview</h1><span class="muted">${state.projects.length} project${state.projects.length === 1 ? '' : 's'} · ${items.length} waiting on you · ${running} running</span></div>
-      ${inbox}<section class="col"><h2>Projects</h2>${rows}<div class="row wrapf">${btn('＋ Add project', 'add-project', '', 'g')}<span class="show-m row wrapf">${btn('Main chat', 'go', 'data-v="main"', 'g')}${btn('Saved prompts', 'go', 'data-v="prompts"', 'g')}</span></div></section></div></div>`;
+    const pcard = p => {
+      const n = items.filter(i => i.p?.id === p.id).length, live = runItems.filter(r => r.p?.id === p.id && r.kind !== 'paused').length, app = state.work.apps[p.id]?.state === 'running';
+      const at = Math.max(0, ...p.talk.messages.map(m => m.at || 0)), ago = at ? JCI.age(at) : '';
+      const ln = ([k, t]) => `<span class="row sm pline"><span class="dot ${k}"></span><span class="${k === 'need' ? '' : 'muted'}">${esc(t)}</span></span>`;
+      return `<div class="card pcard"><div class="row between"><b class="pname">${esc(p.name)}</b>${app ? `<span class="row sm muted"><span class="dot run"></span>App running</span>` : ''}</div>
+        <span class="row wrapf sm muted">${branchTag(p)}<span class="tag">${p.permission === 'auto' ? 'Allow everything' : 'Ask first'}</span></span>${ln(chatLine(p))}${ln(sprintLine(p))}
+        <span class="sm muted">${n ? `${n} waiting · ` : ''}${live ? `${live} running · ` : ''}${ago ? `last activity ${esc(ago)}${ago === 'just now' ? '' : ' ago'}` : 'no activity yet'}</span>
+        <div class="row wrapf">${btn('Open', 'go', `data-v="board" data-p="${p.id}"`, 'g')}${btn('Chat', 'go', `data-v="chat" data-p="${p.id}"`, 'g')}${btn('Run app', 'go', `data-v="run" data-p="${p.id}"`, 'g')}</div></div>`;
+    };
+    // Needs you > working > stopped > ready > idle. With many projects the idle ones fold away.
+    const sorted = state.projects.map((p, i) => ({ p, i, r: rankOf(p), idle: rankOf(p) === 3 && !items.some(x => x.p?.id === p.id) })).sort((x, y) => x.r - y.r || x.i - y.i);
+    const active = state.projects.length > 8 ? sorted.filter(x => !x.idle) : sorted, idle = state.projects.length > 8 ? sorted.filter(x => x.idle) : [];
+    const cards = active.map(x => pcard(x.p)).join('') + (idle.length ? `<details data-keep="idle" class="idlebox"><summary><b>Idle (${idle.length})</b></summary><div class="col">${idle.map(x => pcard(x.p)).join('')}</div></details>` : '') || '<p class="muted">No projects yet. Add one to start.</p>';
+    const runRow = r => {
+      const key = r.kind === 'chat' ? r.key : '', ctl = r.kind === 'chat' ? btn('Stop', 'stop', `data-key="${key}"`, 'g')
+        : r.kind === 'sprint' ? btn('Pause', 'sprint-pause', `data-p="${r.p.id}" data-s="${r.s.id}"`, 'g')
+        : r.kind === 'paused' ? chip('pend', 'Paused') + btn('Resume', 'sprint-resume', `data-p="${r.p.id}" data-s="${r.s.id}"`, 'g') : '';
+      return `<div class="row between wrapf runrow"><div class="col grow"><b>${esc(r.title)}</b><span class="sm muted">${esc(r.detail)}${r.at ? ` · ${esc(JCI.age(r.at))}` : ''}</span></div><span class="row">${ctl}${r.p ? btn('Open', 'go', `data-v="${r.kind === 'sprint' || r.kind === 'paused' ? 'sprints' : 'chat'}" data-p="${r.p.id}"${r.s ? ` data-job="${r.s.id}"` : ''}`, 'g') : btn('Open', 'go', 'data-v="main"', 'g')}</span></div>`;
+    };
+    const running = `<section class="col" id="running" aria-label="Running now"><h2>Running now <span class="cnt0">${runItems.length}</span></h2>${runItems.length ? `<div class="col runlist">${runItems.map(runRow).join('')}</div><span class="sm muted">Stop keeps the chat's edits. Pause keeps the sprint's work; Resume carries on. Background tasks stop with their chat.</span>` : '<span class="muted">Nothing is running. Start a chat or a sprint in any project.</span>'}</section>`;
+    return `<div class="page"><div class="wrap" style="max-width:1200px"><div class="col"><h1>Overview</h1><span class="muted">${state.projects.length} project${state.projects.length === 1 ? '' : 's'} · ${items.length} waiting on you · ${runItems.length} running</span></div>
+      <div class="ovgrid"><div class="col ovcol">${inbox}</div><div class="col ovcol"><section class="col"><h2>Projects</h2>${cards}<div class="row wrapf">${btn('＋ Add project', 'add-project', '', 'g')}<span class="show-m row wrapf">${btn('Main chat', 'go', 'data-v="main"', 'g')}${btn('Saved prompts', 'go', 'data-v="prompts"', 'g')}</span></div></section>${running}</div></div></div></div>`;
   }
   function viewPrompts() {
     const scopeSel = (id, cur) => `<select class="inp" id="${id}" aria-label="Where it shows"><option value="">All projects</option>${state.projects.map(p => `<option value="${p.id}" ${cur === p.id ? 'selected' : ''}>Only ${esc(p.name)}</option>`).join('')}</select>`;

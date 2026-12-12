@@ -15,7 +15,7 @@ const STATE = {
   revision: 1, sequence: 1, events: [], prompts: [], models: { plan: 'opus', build: 'sonnet', review: 'sonnet' }, modelList: [],
   main: { messages: [{ role: 'user', text: 'What is left?' }] },
   projects: [
-    project('kaha', 'Kaha', { sprints: [sprint('s1', 'Price tiers', 'running')] }),
+    project('kaha', 'Kaha', { sprints: [sprint('s1', 'Price tiers', 'running', { tasks: [{ id: 's1-t1', title: 'Table', state: 'verified' }, { id: 's1-t2', title: 'Page', state: 'building' }] })] }),
     project('wifi', 'Wifi ops', { jobs: [{ id: 'j1', request: 'Add a history page', state: 'ready', checks: [{ ok: true }] }], sprints: [sprint('s2', 'Branch posters', 'ready')],
       talk: talk([{ role: 'user', text: 'Plan the export' }, { role: 'assistant', text: 'Here is the plan.\n```justcode-plan\n["Read the data","Write the export"]\n```' }]) }),
     project('salon', 'Salon', { sprints: [sprint('s3', 'Deposit fix', 'blocked', { error: 'Tests still fail after 3 tries.' })],
@@ -28,7 +28,7 @@ const STATE = {
         { id: 'ask-k2', kind: 'permission', detail: 'sudo make install', at: now - 9 * min }, { id: 'ask-k3', kind: 'permission', detail: 'npm run lint', at: now - 6 * min }], agents: [] },
       { id: 'main', steps: [], asks: [{ id: 'ask-m1', kind: 'question', at: now - 3 * min, questions: [{ question: 'Which project first?', header: 'Pick', multiSelect: false, options: [{ label: 'Salon' }, { label: 'Kaha' }] }] }], agents: [] },
     ],
-    apps: {}, appChecks: {}, background: [],
+    apps: {}, appChecks: {}, background: [{ id: 'salon:talk', tasks: [{ name: 'tests', description: 'Watching the test run', started: now - 5 * min }], agents: [] }],
   },
 };
 
@@ -124,7 +124,25 @@ const EXERCISE = `async () => {
   await nav('#v=waiting');
   const open = label(cardOf('Sprint ready to merge'), 'Open sprint');
   if (must(!!open, 'no Open sprint on the ready sprint')) { open.click(); await wait(150); out.openSprint = location.hash; must(/p=wifi/.test(location.hash) && /job=s2/.test(location.hash), 'Open sprint went to ' + location.hash); }
-  push(); await wait(100);
+  // Project cards: a waiting chat and a running sprint show on separate lines (T6, T15).
+  nav(location.pathname); await wait(100);
+  const kc = [...document.querySelectorAll('.pcard')].find(c => c.innerText.includes('Kaha'));
+  if (must(!!kc, 'no Kaha project card')) { const lines = [...kc.querySelectorAll('.pline')].map(l => l.innerText); out.kahaLines = lines;
+    must(lines.some(l => /Chat: .*(needs your OK|working)/.test(l)) && lines.some(l => /task 2 of 2/.test(l)), 'Kaha lines: ' + JSON.stringify(lines));
+    must(kc.querySelectorAll('.pline .dot.busy').length === 2, 'Kaha dots'); }
+  // Running now: two live chats have two Stop buttons with their own keys; a background task has Open only (T7, T22, S17).
+  const rr = t => [...document.querySelectorAll('#running .runrow')].find(r => r.innerText.includes(t));
+  const stops = [...document.querySelectorAll('#running button')].filter(b => b.innerText.trim() === 'Stop'); out.stops = stops.length; must(stops.length === 2, 'expected 2 Stop buttons, got ' + stops.length);
+  must(!!rr('Main chat') && !!rr('Kaha · Chat'), 'Running now misses a live chat'); must(!!label(rr('Price tiers'), 'Pause'), 'no Pause on the running sprint');
+  const bg = rr('Background'); if (must(!!bg, 'no background row')) { const names = [...bg.querySelectorAll('button')].map(b => b.innerText.trim()); out.bgButtons = names; must(names.length === 1 && names[0] === 'Open', 'background row buttons: ' + names); }
+  n = sent(); label(rr('Kaha · Chat'), 'Stop').click(); await wait(150); must(sent() === n + 1 && commands[n].type === 'talk.stop' && commands[n].projectId === 'kaha', 'Kaha Stop: ' + JSON.stringify(commands.slice(n)));
+  n = sent(); label(rr('Main chat'), 'Stop').click(); await wait(150); must(sent() === n + 1 && commands[n].type === 'main.stop', 'Main Stop: ' + JSON.stringify(commands.slice(n)));
+  n = sent(); label(rr('Price tiers'), 'Pause').click(); await wait(150); must(sent() === n + 1 && commands[n].type === 'sprint.pause' && commands[n].sprintId === 's1', 'Pause: ' + JSON.stringify(commands.slice(n)));
+  window.holdState = true; window.stream.onerror(); await wait(100); must([...document.querySelectorAll('#running button')].filter(b => ['Stop', 'Pause'].includes(b.innerText.trim())).every(b => b.disabled), 'Stop/Pause not off while reconnecting');
+  window.holdState = false; push(); await wait(100);
+  // Twelve idle projects fold under Idle (12) once there are more than 8 (T8).
+  for (let i = 0; i < 12; i++) STATE.projects.push({ ...STATE.projects[0], id: 'idle' + i, name: 'Idle ' + i, sprints: [], jobs: [], talk: { messages: [], contextTokens: 0, past: [] } });
+  push(); await wait(150); out.idle = document.querySelector('.idlebox summary')?.innerText; must((out.idle || '').includes('Idle (12)'), 'no Idle (12): ' + out.idle);
   out.errs = errs;
   return out;
 }`;
