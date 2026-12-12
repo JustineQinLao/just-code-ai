@@ -14,7 +14,7 @@ const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 export interface AgentSession {
   steps: Session['steps']; asks: Session['asks']; context: number; open: boolean;
   on(ev: any, fn: (...args: any[]) => void): unknown;
-  start(prompt?: string, images?: PromptImage[]): Promise<void>; kill(): void; close(): void; answer(a: Answer): boolean;
+  start(prompt?: string, images?: PromptImage[]): Promise<void>; kill(): void; close(): void; answer(a: Answer): boolean; setApproveAll?(on: boolean): void;
   listModels?(): Promise<ChatModel[]>;
   listCommands?(): Promise<{ name: string; description: string; argumentHint?: string }[]>;
   background?(): { name: string; description: string; started: number }[];

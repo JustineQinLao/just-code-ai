@@ -185,7 +185,11 @@ export class ControlService {
       Object.assign(p.talk, { sessionId: old.sessionId, contextTokens: old.contextTokens, messages: old.messages }); return;
     }
     if (c.type === 'talk.stop') { this.work.stop(`${p.id}:talk`); return; }
-    if (c.type === 'project.permission') { if (!['ask', 'auto', 'read'].includes(v.mode)) throw new Error('Unknown permission.'); p.permission = v.mode; this.store.event(p, `Permission: ${v.mode}`); return; }
+    if (c.type === 'project.permission') { if (!['ask', 'auto', 'read'].includes(v.mode)) throw new Error('Unknown permission.'); p.permission = v.mode; this.store.event(p, `Permission: ${v.mode}`);
+      // Running chats and sprint steps take the new choice now, not only on their next turn.
+      const mine = (k: string) => k.startsWith(`${p.id}:`) || p.sprints.some(s => k.startsWith(`${s.id}:`));
+      for (const [k, s] of [...this.work.live, ...this.runtime.live]) if (mine(k)) s.setApproveAll?.(v.mode === 'auto');
+      return; }
     if (c.type.startsWith('job.')) {
       const job = p.jobs.find(j => j.id === v.jobId); if (!job) throw new Error('Unknown change.');
       if (c.type === 'job.approve') { await this.work.apply(p, job); return; }

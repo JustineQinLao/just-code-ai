@@ -170,6 +170,52 @@ test('session: messages build the log, agent map and turn result', () => {
   s.kill();
 });
 
+test('session: switching to Allow everything approves the waiting card and later calls', async () => {
+  const s = new Session({ bin: 'claude', cwd: '/x', sessionId: 'id', resume: false, mode: 'default', allowed: [], rules: () => [], env: {}, idleMs: 60_000, label: 'Task' });
+  const signal = new AbortController().signal;
+  const perm = (tool: string, id: string, decisionReason?: string) => (s as any).permission(tool, {}, { signal, toolUseID: id, decisionReason });
+  const waiting = perm('mcp__claude-in-chrome__find', 'f1');
+  const org = perm('mcp__x__y', 'o1', 'Organization policy');
+  await new Promise(r => setImmediate(r));
+  assert.equal(s.asks.size, 2);
+  s.setApproveAll(true);
+  assert.equal((await waiting).behavior, 'allow');
+  assert.deepEqual([...s.asks.keys()], ['o1']); // an organization "ask" still waits
+  assert.equal((await perm('mcp__claude-in-chrome__navigate', 'n1')).behavior, 'allow');
+  s.answer({ id: 'o1', choice: 'deny' }); await org;
+  s.kill();
+});
+
+test('session: Allow everything approves ordinary Claude Code reasons (outside folder, safety check) but not rules', async () => {
+  const s = new Session({ bin: 'claude', cwd: '/x', sessionId: 'id', resume: false, mode: 'default', allowed: [], rules: () => [], env: {}, idleMs: 60_000, label: 'Task', approveAll: true });
+  const signal = new AbortController().signal;
+  const perm = (tool: string, id: string, extra: object = {}) => (s as any).permission(tool, { command: 'x' }, { signal, toolUseID: id, ...extra });
+  assert.equal((await perm('Bash', 'a', { decisionReason: 'Command writes outside the working directory' })).behavior, 'allow');
+  assert.equal((await perm('Bash', 'b', { blockedPath: '/etc/hosts', decisionReason: 'Path is outside allowed working directories' })).behavior, 'allow');
+  assert.equal((await perm('Bash', 'c', { decisionReason: 'Compound command contains a dangerous rm' })).behavior, 'allow');
+  const ruled = perm('Bash', 'r1', { decisionReason: 'Permission rule Bash(git push:*) requires confirmation' });
+  const forced = perm('Bash', 'r2', { decisionReason: 'Needs approval', matchedAskRule: { source: 'userSettings', toolName: 'Bash' } });
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual([...s.asks.keys()].sort(), ['r1', 'r2']);
+  s.answer({ id: 'r1', choice: 'deny' }); s.answer({ id: 'r2', choice: 'deny' }); await ruled; await forced;
+  s.kill();
+});
+
+test('session: switching to Allow everything while a chat runs approves waiting cards with ordinary reasons', async () => {
+  const s = new Session({ bin: 'claude', cwd: '/x', sessionId: 'id', resume: false, mode: 'default', allowed: [], rules: () => [], env: {}, idleMs: 60_000, label: 'Task' });
+  const signal = new AbortController().signal;
+  const perm = (id: string, extra: object) => (s as any).permission('Bash', { command: 'x' }, { signal, toolUseID: id, ...extra });
+  const outside = perm('o', { blockedPath: '/tmp/x', decisionReason: 'Path is outside allowed working directories' });
+  const ruled = perm('r', { decisionReason: 'Permission rule Bash(git push:*) requires confirmation' });
+  const forced = perm('f', { decisionReason: 'Needs approval', matchedAskRule: { source: 'userSettings', toolName: 'Bash' } });
+  await new Promise(r => setImmediate(r));
+  s.setApproveAll(true);
+  assert.equal((await outside).behavior, 'allow');
+  assert.deepEqual([...s.asks.keys()].sort(), ['f', 'r']);
+  s.answer({ id: 'r', choice: 'deny' }); s.answer({ id: 'f', choice: 'deny' }); await ruled; await forced;
+  s.kill();
+});
+
 test('session: permission requests wait for an answer; Always reports the rules', async () => {
   const s = new Session({ bin: 'claude', cwd: '/x', sessionId: 'id', resume: false, mode: 'default', allowed: [], rules: () => ['Bash(npm test:*)'], env: {}, idleMs: 60_000, label: 'Task' });
   const signal = new AbortController().signal;

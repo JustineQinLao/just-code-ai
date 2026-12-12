@@ -22,6 +22,7 @@ export interface Ask {
   tool: string;
   detail: string;            // main argument: the command, the file
   reason?: string;           // why Claude Code asks (outside the folder, …)
+  ruleForced?: boolean;      // a permission rule (yours or your organization's) demands a person: Allow everything does not answer it
   always?: string;           // label of the "Always" choice, when there is one
   questions?: Question[];
   plan?: string;             // kind plan: the plan Claude wants approved (markdown)
@@ -361,14 +362,15 @@ export class Session {
 
   /* ---------- permissions and questions ---------- */
 
-  private async permission(tool: string, input: Record<string, unknown>, opt: { signal: AbortSignal; suggestions?: Suggestion[]; decisionReason?: string; blockedPath?: string; toolUseID?: string; suppressAlwaysAllowRule?: boolean }): Promise<Sdk.PermissionResult> {
+  private async permission(tool: string, input: Record<string, unknown>, opt: { signal: AbortSignal; suggestions?: Suggestion[]; decisionReason?: string; blockedPath?: string; matchedAskRule?: unknown; toolUseID?: string; suppressAlwaysAllowRule?: boolean }): Promise<Sdk.PermissionResult> {
     // A rule approved on another card while this session runs.
     const rule = tool !== 'AskUserQuestion' ? allowedBy(this.o.rules(), tool, input) : undefined;
     if (rule) { this.o.audit?.('permission.allow', `${tool} ${toolArg(input)} (rule ${rule})`, 'justcode'); return { behavior: 'allow', updatedInput: input }; }
     // The task's mode as the user set it. Claude Code may still ask in some cases (a protected path, a mode switch it
     // refused); the user's choice wins.
-    // Claude Code still asks for tools an organization set to "ask" (decisionReason) even in Allow everything.
-    if (tool !== 'AskUserQuestion' && tool !== 'ExitPlanMode' && this.o.approveAll && !opt.decisionReason) return { behavior: 'allow', updatedInput: input };
+    // Allow everything answers Claude Code's ordinary reasons (outside the folder, a safety check); only a permission rule
+    // that demands a person (an organization's "ask") still waits. The guard still refuses Git and outside-folder files.
+    if (tool !== 'AskUserQuestion' && tool !== 'ExitPlanMode' && this.o.approveAll && !mustAsk(opt.decisionReason, !!opt.matchedAskRule)) return { behavior: 'allow', updatedInput: input };
     if (tool !== 'AskUserQuestion' && autoApproves(this.mode, tool)) return { behavior: 'allow', updatedInput: input };
     const id = opt.toolUseID ?? randomUUID();
     const isQuestion = tool === 'AskUserQuestion';
@@ -377,7 +379,7 @@ export class Session {
       ? { id, kind: 'question', tool, detail: '', questions: normalizeQuestions(input.questions), at: Date.now() }
       : tool === 'ExitPlanMode'
       ? { id, kind: 'plan', tool, detail: 'Claude\'s plan is ready', plan: String(input.plan ?? '').slice(0, 20000), at: Date.now() }
-      : { id, kind: 'permission', tool, detail: toolArg(input) || JSON.stringify(input).slice(0, 300), reason: opt.decisionReason ?? (opt.blockedPath ? `Outside this task's folder: ${opt.blockedPath}` : undefined), always: always?.label, at: Date.now() };
+      : { id, kind: 'permission', tool, detail: toolArg(input) || JSON.stringify(input).slice(0, 300), reason: opt.decisionReason ?? (opt.blockedPath ? `Outside this task's folder: ${opt.blockedPath}` : undefined), always: always?.label, ruleForced: mustAsk(opt.decisionReason, !!opt.matchedAskRule) || undefined, at: Date.now() };
     this.asks.set(id, ask);
     this.state = 'waiting';
     this.emit('ask', ask);
@@ -448,6 +450,15 @@ export class Session {
     this.changed();
   }
 
+  // "Allow everything" switched on or off while this session runs. Turning it on approves the cards already waiting
+  // that it would not have asked about (not questions, plans, or tools an organization set to ask).
+  setApproveAll(on: boolean) {
+    if (on && this.o.readOnly) return;
+    this.o.approveAll = on;
+    if (on) for (const a of [...this.asks.values()]) if (a.kind === 'permission' && !mustAsk(a.reason, a.ruleForced)) this.answer({ id: a.id, choice: 'allow' });
+    this.changed();
+  }
+
   async interrupt() {
     if (!this.q || this.ended) return;
     for (const [id, resolve] of this.pending) resolve({ id, choice: 'deny', message: 'Interrupted by the user' });
@@ -481,6 +492,8 @@ export class Session {
 }
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+// A reason that comes from a permission rule or organization policy: a person must answer it.
+const mustAsk = (reason?: string, ruleForced = false) => ruleForced || /\b(rule|organi[sz]ation|managed|polic(?:y|ies))\b/i.test(reason || '');
 const autoApproves = (mode: string, tool: string) => mode === 'bypassPermissions' || (mode === 'acceptEdits' && EDIT_TOOLS.has(tool));
 
 export interface Answer { id: string; choice: 'allow' | 'always' | 'deny'; message?: string; answers?: Record<string, string>; by?: Actor }
