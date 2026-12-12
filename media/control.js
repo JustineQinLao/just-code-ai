@@ -175,8 +175,8 @@
   const sprintCmd = (type, p, s, payload = {}) => api('/api/command', { commandId: crypto.randomUUID(), type, projectId: p.id, sprintId: s.id, revision: s.revision, payload });
 
   /* ---------- routing ---------- */
-  function go(v, p = '', job = '') { if (v === 'waiting' || v === 'list') { wantInbox = v === 'waiting'; v = 'home'; } if (v === 'chat') { v = 'board'; drawerOpen = true; localStorage.setItem('jc-drawer', '1'); } if (v === 'sprints') v = 'board'; route = { v, p, job }; const h = new URLSearchParams(Object.entries(route).filter(([, x]) => x)).toString(); if (location.hash.slice(1) !== h) history.pushState(null, '', '#' + h); render(true); }
-  function parseHash() { const h = new URLSearchParams(location.hash.slice(1)); route = { v: h.get('v') || '', p: h.get('p') || '', job: h.get('job') || '' }; if (route.v === 'chat' || route.v === 'sprints') route.v = 'board'; if (route.v === 'waiting' || route.v === 'list') { wantInbox = route.v === 'waiting'; route.v = 'home'; } }
+  function go(v, p = '', job = '') { if (v === 'main') { mainOpen = true; localStorage.setItem('jc-main', '1'); v = 'home'; } if (v === 'waiting' || v === 'list') { wantInbox = v === 'waiting'; v = 'home'; } if (v === 'chat') { v = 'board'; drawerOpen = true; localStorage.setItem('jc-drawer', '1'); } if (v === 'sprints') v = 'board'; route = { v, p, job }; const h = new URLSearchParams(Object.entries(route).filter(([, x]) => x)).toString(); if (location.hash.slice(1) !== h) history.pushState(null, '', '#' + h); render(true); }
+  function parseHash() { const h = new URLSearchParams(location.hash.slice(1)); route = { v: h.get('v') || '', p: h.get('p') || '', job: h.get('job') || '' }; if (route.v === 'chat' || route.v === 'sprints') route.v = 'board'; if (route.v === 'main') { mainOpen = true; localStorage.setItem('jc-main', '1'); route.v = 'home'; } if (route.v === 'waiting' || route.v === 'list') { wantInbox = route.v === 'waiting'; route.v = 'home'; } }
 
   /* ---------- pieces ---------- */
   // Buttons that act on a running chat or sprint are off until fresh status has arrived (never answer a stale card).
@@ -300,9 +300,9 @@
     const rows = x.tasks.length ? x.tasks.map(t => `<div class="meta">${esc(t.description || t.name)} · ${ago(t.started)}</div>`).join('') : '';
     return `<div class="bub assistant"><div class="working"><span class="spin"></span><div class="grow">Still running in the background. Claude will post the result here when it finishes.${rows}</div></div><div class="line">${btn('Stop', 'stop', `data-key="${key}"`)}</div></div>`;
   }
-  function liveBubble(key) {
+  function liveBubble(key, quiet = false) {
     const x = liveOf(key); if (!x) return bgBubble(key);
-    const asks = x.asks.map(a => a.kind === 'question' && a.questions?.length ? questionCard(x.id, a) : `<div class="qcard"><b>${a.kind === 'question' ? 'Claude asks' : `Claude wants to use ${esc(String(a.tool || 'a tool').replace(/^mcp__(?:claude_ai_)?([^_]+(?:_[^_]+)*?)__/, (_, s) => s.replace(/_/g, ' ') + ': '))}`}</b><span class="mono">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="line">${allowButtons(x.id, a)}${key !== 'main' && a.kind !== 'question' && !sending[a.id] && !confirming[a.id] ? btn('Always allow in this chat', 'allow-always', `data-key="${x.id}" data-id="${a.id}"`) : ''}</div></div>`).join('');
+    const asks = quiet ? '' : x.asks.map(a => a.kind === 'question' && a.questions?.length ? questionCard(x.id, a) : `<div class="qcard"><b>${a.kind === 'question' ? 'Claude asks' : `Claude wants to use ${esc(String(a.tool || 'a tool').replace(/^mcp__(?:claude_ai_)?([^_]+(?:_[^_]+)*?)__/, (_, s) => s.replace(/_/g, ' ') + ': '))}`}</b><span class="mono">${esc(a.detail || (a.questions || []).map(q => q.question).join('\n'))}</span><div class="line">${allowButtons(x.id, a)}${key !== 'main' && a.kind !== 'question' && !sending[a.id] && !confirming[a.id] ? btn('Always allow in this chat', 'allow-always', `data-key="${x.id}" data-id="${a.id}"`) : ''}</div></div>`).join('');
     return `<div class="bub assistant"><div class="working"><span class="spin"></span><div class="grow">Working on it…${x.steps.length ? `<div class="meta mono">${esc(x.steps.slice(-3).join('\n').slice(-400))}</div>` : ''}</div></div>${asks}<div class="line">${btn('Stop', 'stop', `data-key="${key}"`)}</div></div>`;
   }
   // Claude's questions (AskUserQuestion), answered like in Claude Code: pick an option (or several), or type your own.
@@ -394,10 +394,14 @@
   const backBtn = (v = 'home', p = '') => `<button type="button" class="btn g back" data-act="go" data-v="${v}" data-p="${p}" aria-label="Back">‹</button>`;
 
   /* ---------- views ---------- */
-  function viewMain() {
-    const t = state.main;
-    return `<div class="phead">${backBtn()}<div class="col grow"><h2>Main chat</h2><span class="sm muted">Sees all your projects. Only reads, never changes anything.</span></div></div>
-      <div class="msgs" id="msgs">${t.messages.length ? bubbles(t, null) : `<div class="empty"><h2>Ask about all your projects</h2><p class="muted">For example: “What's left across my projects?”</p></div>`}${liveBubble('main')}</div>${composer('main', null)}`;
+  // Main chat is about all projects, so it is a read-only drawer on every page, not a page of its own.
+  let mainOpen = localStorage.getItem('jc-main') === '1';
+  function setMain(on) { mainOpen = on; localStorage.setItem('jc-main', on ? '1' : '0'); render(); if (on) setTimeout(() => document.getElementById('box-main')?.focus(), 0); }
+  function mainDrawer() {
+    const t = state.main, q = (liveOf('main')?.asks || []).filter(a => a.kind === 'question').length;
+    return `<aside class="drawer mdrawer" aria-label="Main chat"><div class="dhead"><button type="button" class="btn g back" data-act="main-close" aria-label="Back">‹</button><div class="col grow dtitle"><b>Main chat</b><span class="sm muted">Sees all your projects. Read only: it never changes files.</span></div><button type="button" class="btn g" data-act="main-close" aria-label="Close Main chat">✕</button></div>
+      ${q ? `<div class="banner flag"><div class="col grow"><b>Claude asked you a question</b><span class="sm">Answer it in Needs you, with every other question.</span></div>${btn('Go to it', 'main-inbox', '', 'g')}</div>` : ''}
+      <div class="msgs" id="msgs">${t.messages.length ? bubbles(t, null) : `<div class="empty"><h2>Ask about all your projects</h2><p class="muted">For example: “What's left across my projects?”</p></div>`}${liveBubble('main', true)}</div>${composer('main', null)}</aside>`;
   }
   function viewRun(p) {
     const a = state.work.apps[p.id], st = a?.state;
@@ -650,7 +654,7 @@
       <button type="button" class="btn ${drawerOpen ? 'on' : ''}" data-act="drawer" aria-expanded="${drawerOpen}" aria-label="Quick chat">💬<span class="hide-m"> Chat</span>${chatBusy ? ' <span class="spin sm"></span>' : u ? ` <span class="cnt">${u}</span>` : ''}</button>
       <button type="button" class="btn g" data-act="settings" data-p="${p.id}" aria-label="Project settings">⋯</button></div>`;
     const body = s ? sprintDetail(p, s) : list.length ? sprintColumns(p) : `<div class="wrap"><div class="card empty"><h2>No sprints yet</h2><p class="muted">A sprint is a bigger piece of work. Claude splits your goal into tasks; each task is built, tested and reviewed in its own branch, then you merge it all at once.</p>${btn('+ New sprint', 'sprint-new', `data-p="${p.id}"`, 'p')}<p class="sm muted">Quick fixes go in the chat: 💬 Chat, top right.</p></div></div>`;
-    return `<div class="proj"><div class="boardpane">${head}<div class="page">${body}</div></div>${drawerOpen ? drawer(p) : ''}</div>`;
+    return `<div class="proj"><div class="boardpane">${head}<div class="page">${body}</div></div>${drawerOpen && !mainOpen ? drawer(p) : ''}</div>`;
   }
   function taskDetail(p, s, t) {
     const order = ['build', 'checks', 'review'], at = t.state === 'verified' ? 3 : t.state === 'working' && !t.stuck ? Math.max(0, order.indexOf(t.step)) : -1;
@@ -739,11 +743,11 @@
     $('#top').innerHTML = `<div class="logo"><span class="mk">{}</span>JustCode</div><span class="grow"></span>
       ${isPhone ? '' : `<button type="button" class="btn ${phoneOn ? 'on' : ''}" data-act="phone" aria-label="Phone access ${phoneOn ? 'on' : 'off'}" title="Phone access">📱<span class="wlabel">${phoneOn ? ' Phone on' : ''}</span></button>`}
       ${isPhone ? '' : '<button type="button" class="btn" data-act="settings-global" aria-label="Settings" title="Settings">⚙</button>'}
+      <button type="button" class="btn ${mainOpen ? 'on' : ''}" data-act="main-toggle" aria-expanded="${mainOpen}" aria-label="Ask about all projects">💬<span class="wlabel"> Ask about all projects</span></button>
       <button type="button" class="btn" data-act="go" data-v="waiting">📥 <span class="wlabel">Waiting on you</span>${w ? ` <span class="cnt">${w}</span>` : ''}</button>
       <span class="dot ${online ? 'run' : 'bad'}" title="${online ? 'Connected to JustCode' : 'Reconnecting…'}"></span>`;
-    const sel = route.v === 'home' ? 'home' : route.v === 'main' ? 'main' : ['board', 'run', 'changes'].includes(route.v) ? route.p : '';
+    const sel = route.v === 'home' ? 'home' : ['board', 'run', 'changes'].includes(route.v) ? route.p : '';
     $('#rail').innerHTML = `<button type="button" class="pitem ${sel === 'home' ? 'on' : ''}" data-act="go" data-v="home" aria-current="${sel === 'home'}">🏠<span class="grow"><span class="nm">Overview</span><span class="st">${w ? `${w} waiting on you` : 'All projects'}</span></span></button>
-      <button type="button" class="pitem ${sel === 'main' ? 'on' : ''}" data-act="go" data-v="main" aria-current="${sel === 'main'}">💬<span class="grow"><span class="nm">Main chat</span><span class="st">Sees all projects</span></span></button>
       <div class="navg">Projects</div>${state.projects.map(p => { const [k, t] = status(p); return `<button type="button" class="pitem ${sel === p.id ? 'on' : ''}" data-act="go" data-v="board" data-p="${p.id}" aria-current="${sel === p.id}"><span class="dot ${k}"></span><span class="grow"><span class="nm">${esc(p.name)}</span><span class="st">${esc(t)}</span></span></button>`; }).join('')}
       <button type="button" class="pitem" data-act="add-project">＋<span class="nm">Add project</span></button>
       <div class="navg">More</div><button type="button" class="pitem" data-act="go" data-v="prompts">★<span class="nm">Saved prompts</span></button>`;
@@ -752,7 +756,8 @@
     const here = JSON.stringify([route.v, route.p, route.job]), key = e => `${e.tagName}.${e.className}`;
     const kept = here === lastRoute ? [...$('#main').querySelectorAll('*')].filter(e => e.scrollTop > 0 && e.id !== 'msgs').map(e => { const k = key(e); return [k, [...$('#main').querySelectorAll('*')].filter(x => key(x) === k).indexOf(e), e.scrollTop]; }) : [];
     lastRoute = here;
-    $('#main').innerHTML = route.v === 'main' ? viewMain() : route.v === 'run' && p ? viewRun(p) : route.v === 'changes' && p ? viewChanges(p, route.job) : route.v === 'home' ? viewHome() : route.v === 'prompts' ? viewPrompts() : p && route.v === 'board' ? viewBoard(p) : '';
+    const view = route.v === 'run' && p ? viewRun(p) : route.v === 'changes' && p ? viewChanges(p, route.job) : route.v === 'home' ? viewHome() : route.v === 'prompts' ? viewPrompts() : p && route.v === 'board' ? viewBoard(p) : '';
+    $('#main').innerHTML = mainOpen ? `<div class="mdwrap"><div class="mdbase">${view}</div>${mainDrawer()}</div>` : view;
     // Sections the user opened or closed stay that way when the page is redrawn.
     document.querySelectorAll('details[data-keep]').forEach(x => { if (x.dataset.keep in openKeep) x.open = openKeep[x.dataset.keep]; });
     if (kept.length) { const all = [...$('#main').querySelectorAll('*')]; for (const [k, i, top] of kept) { const e = all.filter(x => key(x) === k)[i]; if (e) e.scrollTop = top; } }
@@ -890,6 +895,9 @@
     if (['allow', 'sprint-allow', 'q-send', 'allow-always'].includes(act)) b.closest('.qcard,.tcard,.card')?.querySelectorAll('button').forEach(x => { x.disabled = true; });
     try {
       if (act === 'go') { go(d.v, d.p || (['chat', 'board', 'run', 'changes', 'sprints'].includes(d.v) ? route.p : ''), d.job || ''); return; }
+      if (act === 'main-toggle') { setMain(!mainOpen); return; }
+      if (act === 'main-close') { setMain(false); return; }
+      if (act === 'main-inbox') { mainOpen = false; localStorage.setItem('jc-main', '0'); go('waiting'); return; }
       if (act === 'drawer') { setDrawer(!drawerOpen); return; }
       if (act === 'drawer-close') { setDrawer(false); return; }
       if (act === 'task-open') { const p = P(d.p), s = p.sprints.find(x => x.id === d.s); taskDetail(p, s, s.tasks.find(x => x.id === d.t)); return; }
@@ -1025,6 +1033,7 @@
       if ((e.key === 'Enter' || e.key === 'Tab') && n) { e.preventDefault(); slashPick(slash.items[slash.idx].name); return; }
       if (e.key === 'Escape') { e.preventDefault(); slash = null; render(); return; }
     }
+    if (e.key === 'Escape' && mainOpen && !menu && !$('#dialog').open && !slash) { setMain(false); return; }
     if (e.key === 'Escape' && drawerOpen && !menu && !$('#dialog').open && route.v === 'board') { setDrawer(false); return; }
     if (e.key === 'Escape' && menu) { const id = menu; menu = ''; render(); document.querySelector(`[data-act="perm-menu"][data-p="${id}"],[data-key="${id}"]`)?.focus(); return; } if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches('textarea.box')) { e.preventDefault(); e.target.form.requestSubmit(); } });
   window.addEventListener('popstate', () => { parseHash(); render(true); });

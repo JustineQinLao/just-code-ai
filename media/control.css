@@ -194,3 +194,7 @@ body.with-split #rail{width:220px}
 @media (max-width:1100px){.ovgrid{grid-template-columns:minmax(0,1fr)}}
 .pcard{gap:8px}.pname{font-size:16px}.pline{gap:6px}.idlebox>summary{cursor:pointer}.idlebox .col{margin-top:8px}
 .runrow{gap:10px}.runrow+.runrow{border-top:1px solid var(--line);padding-top:8px}
+.mdwrap{flex:1;display:flex;min-height:0;min-width:0}.mdbase{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
+.mdrawer{width:min(420px,42vw)}.mdrawer .back{display:none}
+@media (max-width:760px){.mdrawer{width:auto}.mdrawer .back{display:inline-flex}}
+.mdwrap .ovgrid{grid-template-columns:minmax(0,1fr)}

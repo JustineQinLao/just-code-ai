@@ -124,6 +124,20 @@ const EXERCISE = `async () => {
   await nav('#v=waiting');
   const open = label(cardOf('Sprint ready to merge'), 'Open sprint');
   if (must(!!open, 'no Open sprint on the ready sprint')) { open.click(); await wait(150); out.openSprint = location.hash; must(/p=wifi/.test(location.hash) && /job=s2/.test(location.hash), 'Open sprint went to ' + location.hash); }
+  // Main chat is a read-only drawer from the top bar, on every page; #v=main opens the Overview with it (T9, T10, T23, T24).
+  const drawer = () => document.querySelector('.mdrawer');
+  await nav('#v=board&p=wifi'); const before = page().querySelector('.boardpane')?.innerText;
+  must(!!before, 'no project board to open the drawer on');
+  document.querySelector('[data-act="main-toggle"]').click(); await wait(150);
+  must(!!drawer(), 'top-bar button did not open Main chat'); must(drawer() && /Read only/.test(drawer().innerText), 'drawer is not marked read only');
+  must(page().querySelector('.boardpane')?.innerText === before, 'board changed when the drawer opened');
+  must(drawer() && /Answer it in Needs you/.test(drawer().innerText) && !drawer().querySelector('[data-act="q-send"]'), 'Main question is not sent to the inbox');
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await wait(150);
+  must(!drawer(), 'Esc did not close Main chat'); must(page().querySelector('.boardpane')?.innerText === before, 'board changed when the drawer closed');
+  await nav('#v=main'); must(/Overview/.test(page().querySelector('h1')?.innerText || '') && !!drawer(), '#v=main is not the Overview with the drawer');
+  must(!document.querySelector('#rail')?.innerText.includes('Main chat'), 'Main chat is still a rail item');
+  document.querySelector('[data-act="main-inbox"]')?.click(); await wait(150); must(!drawer() && !!page().querySelector('#inbox'), 'Go to it did not close the drawer and show the inbox');
+  await nav(location.pathname);
   // Project cards: a waiting chat and a running sprint show on separate lines (T6, T15).
   nav(location.pathname); await wait(100);
   const kc = [...document.querySelectorAll('.pcard')].find(c => c.innerText.includes('Kaha'));
@@ -159,7 +173,7 @@ const tool = async (name, args) => { const r = await call('tools/call', { name, 
   await tool('browser_navigate', { url: 'file://' + harness });
   // --shots <dir>: also save the Overview on desktop and phone before the clicks run.
   const shots = process.argv.indexOf('--shots') > 0 ? path.resolve(process.argv[process.argv.indexOf('--shots') + 1]) : '';
-  if (shots) { fs.mkdirSync(shots, { recursive: true }); for (const [n, w, h] of [['desktop', 1280, 900], ['phone', 390, 844]]) { await tool('browser_resize', { width: w, height: h }); await tool('browser_take_screenshot', { filename: path.join(shots, `overview-${n}.png`), fullPage: true }); } await tool('browser_resize', { width: 1280, height: 900 }); }
+  if (shots) { fs.mkdirSync(shots, { recursive: true }); for (const [n, w, h] of [['desktop', 1280, 900], ['phone', 390, 844]]) { await tool('browser_resize', { width: w, height: h }); await tool('browser_take_screenshot', { filename: path.join(shots, `overview-${n}.png`), fullPage: true }); } await tool('browser_evaluate', { function: "() => document.querySelector('[data-act=main-toggle]').click()" }); for (const [n, w, h] of [['desktop', 1280, 900], ['phone', 390, 844]]) { await tool('browser_resize', { width: w, height: h }); await tool('browser_take_screenshot', { filename: path.join(shots, `main-drawer-${n}.png`) }); } await tool('browser_evaluate', { function: "() => document.querySelector('[data-act=main-close]').click()" }); await tool('browser_resize', { width: 1280, height: 900 }); }
   const res = await tool('browser_evaluate', { function: EXERCISE });
   const m = /### Result\n([\s\S]*?)\n###/.exec(res + '\n###');
   const json = m ? JSON.parse(m[1]) : { errs: ['no result: ' + res.slice(0, 400), 'page errors: ' + (await tool('browser_evaluate', { function: '() => JSON.stringify(window.errs)' })).slice(0, 600)] };
